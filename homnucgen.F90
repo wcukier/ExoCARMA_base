@@ -44,6 +44,7 @@ subroutine homnucgen(carma,cstate, iz, rc)
   real(kind=f)      :: agnuc
   real(kind=f)      :: deltafg
   real(kind=f)      :: fluxmol
+  real(kind=f)      :: nukey
  
   !write(*,*) igroup, ielem, igas, nucbin, nucrate, cmass, rho_cond, molgerm, gc_cgs, surftens, rvap, agnuc, deltafg, fluxmol    
 
@@ -66,8 +67,9 @@ subroutine homnucgen(carma,cstate, iz, rc)
       gc_cgs = gc(iz,igas) / (zmet(iz)*xmet(iz)*ymet(iz))
 
 
-      ! a_c (Gao 2017 Eqn A.2)
-      agnuc = max(0._f,akelvin(iz,igroup)/log(supsatl(iz,igroup) + 1._f))
+      ! a_c (Gao 2017 Eqn A.2, per key molecule)
+      nukey = real(max(carma%f_stofact(igroup, igas), 1), f)
+      agnuc = max(0._f,akelvin(iz,igroup)/(nukey*log(supsatl(iz,igroup) + 1._f)))
 
       if (agnuc .eq. 0._f) then
         nucbin  = 0
@@ -80,9 +82,9 @@ subroutine homnucgen(carma,cstate, iz, rc)
         fluxmol = gc_cgs * rvap * t(iz) / sqrt(2._f * PI * &
         (gwtmol_dif(igas) / AVG) * BK * t(iz))
 
-        ! g (number of molecules in a particle with radius a_c)
+        ! g (key molecules in a particle with radius a_c)
         molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
-        / gwtmol(igroup) * AVG
+        * nukey / gwtmol(igroup) * AVG
         
         cmass = 4._f / 3._f * PI * agnuc**3 * rho_cond
 

@@ -86,6 +86,7 @@ subroutine setupgkern(carma, cstate, rc)
   real(kind=f)                   :: surf_tens(NZ)  ! surface tension of non-H2O particles
   real(kind=f)                   :: rho_part  ! density of non-H2O particle
   real(kind=f)                   :: rho_cond
+  real(kind=f)                   :: wtmol_add  ! condensate mass per mole of key gas [g/mol]
 
   ! Cache for the time-independent outputs of this routine. When carma%f_do_t_evolves
   ! is .false. (the default — T,P are fixed across the run), every step recomputes
@@ -186,6 +187,7 @@ subroutine setupgkern(carma, cstate, rc)
       do k = 1, NZ
         surf_tens(k) = carma%f_group(igroup)%f_surften_0 - carma%f_group(igroup)%f_surften_slope*t(k)
         rho_cond =  carma%f_group(igroup)%f_rho_cond
+        ! Per formula unit; divided by nu_key where used.
         akelvin(k, igroup) = 2._f * gwtmol(igroup) * surf_tens(k) / (t(k) * rho_cond * RGAS)
         surfacetens(k, igroup) = surf_tens(k)
 
@@ -385,25 +387,22 @@ subroutine setupgkern(carma, cstate, rc)
         endif     ! igas ne 0
       enddo
     else
-      ! Kernels with each gas the group grows by (stofact /= 0) as the active
-      ! key, stored at that gas's index. <rlhe> and <rlhm> are per mole of
-      ! condensate.
+      ! Kernels for each gas that can be the key, stored at that gas's index.
       do jgas = 1, NGAS
         if (carma%f_stofact(igroup, jgas) == 0) cycle
 
-        ! Effective diffusivity for growth of this condensate: for a type III
-        ! (multi-educt) reaction the impingement flux of the key educt is
-        ! divided by its stoichiometric factor (Helling & Woitke 2006).
-        diffus_eff(:) = diffus(:,jgas) / real(carma%f_stofact(igroup, jgas), f)
+        wtmol_add = gwtmol(igroup) / real(carma%f_stofact(igroup, jgas), f)
+
+        diffus_eff(:) = diffus(:,jgas)
 
         ! Molecular free path of condensing gas
         freep(:)  = 3._f*diffus_eff(:) &
                  * sqrt( ( PI*gwtmol_dif(jgas) ) / ( 8._f*RGAS*t(:) ) )
 
-        ! Thermal free path of condensing gas
-        freept(:) = freep(:)*thcond(:) / &
-                   ( diffus_eff(:) * rhoa_cgs(:, jgas) &
-                 * ( CP - RGAS/( 2._f*wtmol_air(:) ) ) )
+        ! Thermal free path of air
+        freept(:) = 3._f*thcond(:) / &
+                   ( rhoa_cgs(:, jgas) * ( CP - RGAS/( 2._f*wtmol_air(:) ) ) ) &
+                 * sqrt( ( PI*wtmol_air(:) ) / ( 8._f*RGAS*t(:) ) )
 
         do k = 1, NZ
 
@@ -414,8 +413,8 @@ subroutine setupgkern(carma, cstate, rc)
             rlh = rlhe(k,igroup)
           endif
 
-          ! Expressed per gram of gas <jgas> rather than per mole of condensate.
-          rlh = rlh / (gwtmol_dif(jgas) * carma%f_stofact(igroup, jgas))
+          ! Per gram of condensate
+          rlh = rlh / gwtmol(igroup)
 
           ! Radius-dependent parameters 
           do i = 1, NBIN
@@ -497,11 +496,11 @@ subroutine setupgkern(carma, cstate, rc)
                 ! Growth kernel for particle without radiation or heat conduction at
                 ! radius lower boundary [g cm^3 / erg / s]
             gro(k,i,igroup,jgas) = 4._f*PI*br &
-                          * diffus1*fv*gwtmol_dif(jgas) &
+                          * diffus1*fv*wtmol_add &
                           / ( BK*t(k)*AVG )
       
             ! Coefficient for conduction term in growth kernel [s/g]
-            gro1(k,i,igroup,jgas) = gwtmol_dif(jgas)*rlh**2 &
+            gro1(k,i,igroup,jgas) = wtmol_add*rlh**2 &
                   / ( RGAS*t(k)**2*ft(k,i,igroup,jgas)*thcond1 ) &
                   / ( 4._f*PI*br )
   

@@ -56,6 +56,7 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
   real(kind=f)      :: deltafg
   real(kind=f)      :: surfcond
   real(kind=f)      :: fluxmol
+  real(kind=f)      :: nukey
   real(kind=f)      :: curvfact
   real(kind=f)      :: zv
   real(kind=f)      :: radratio
@@ -144,8 +145,9 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
 	                  rvap = RGAS / gwtmol_dif(igas)
                     gc_cgs = gc(iz,igas) / (zmet(iz)*xmet(iz)*ymet(iz))
 
-                    ! Gao 2017 eqn 4 
-	                  agnuc = max(0._f,akelvin(iz,ignucto)/log(supsatl(iz,ignucto) + 1._f))
+                    ! Gao 2017 eqn 4, per key molecule
+                    nukey = real(max(carma%f_stofact(ignucto, igas), 1), f)
+	                  agnuc = max(0._f,akelvin(iz,ignucto)/(nukey*log(supsatl(iz,ignucto) + 1._f)))
 	            
 	                  ccn_gas = igrowgas(iepart)
 
@@ -174,9 +176,9 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
 	                    surfcond = fluxmol / osfreq * exp(desorption(ignucto) * &
 	                      EV2ERG / (BK * t(iz)))
 
-                      ! g (number of molecules in a particle with radius a_c)
+                      ! g (key molecules in a particle with radius a_c)
 	                    molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
-	                      / gwtmol(ignucto) * AVG
+	                      * nukey / gwtmol(ignucto) * AVG
 
 	                    radratio = r(ibin,igroup)/agnuc
                       

@@ -59,35 +59,12 @@ subroutine supersat(carma, cstate, iz, igroup, rc)
   gc_cgs = gc(iz,igas) / (zmet(iz)*xmet(iz)*ymet(iz))
 
 
-  ! Add in reaction saturation ratio correction for type III reactions (Helling
-  ! and Woitke 2006). The reaction supersaturation ratio is S_r = S**(1/nu_key)
-  ! (Eq. B.8), where nu_key = stofact(igroup, igas) is the stoichiometric
-  ! factor of the key educt. This routine returns S_r - 1; the below (else) branch returns S - 1.
-  if ( carma%f_group(igroup)%f_is_type3 .eq. 1 ) then ! WC
-    if ( carma%f_stofact(igroup, igas) .eq. 2 ) then
-      ! nu_key = 2 (e.g. Mg2SiO4, Al2O3): S_r = sqrt(S) - kept as sqrt to avoid
-      ! a libm pow() call in this growth-path kernel.
-      supsatl(iz,igroup) = sqrt(gc_cgs * rvap * t(iz) / pvapl(iz,igroup)) - 1._f
-      supsati(iz,igroup) = sqrt(gc_cgs * rvap * t(iz) / pvapi(iz,igroup)) - 1._f
-    else if ( carma%f_stofact(igroup, igas) .eq. 1 ) then
-      ! nu_key = 1: S_r = S, identical to the type I form.
-      supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapl(iz,igroup)) / pvapl(iz,igroup)
-      supsati(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapi(iz,igroup)) / pvapi(iz,igroup)
-    else
-      ! General nu_key: S_r = S**(1/nu_key). Runtime exponent => libm pow().
-      supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) / pvapl(iz,igroup)) &
-        ** (1._f / real(carma%f_stofact(igroup, igas), f)) - 1._f
-      supsati(iz,igroup) = (gc_cgs * rvap * t(iz) / pvapi(iz,igroup)) &
-        ** (1._f / real(carma%f_stofact(igroup, igas), f)) - 1._f
-    endif
-  else
-    supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapl(iz,igroup)) / pvapl(iz,igroup)
-    supsati(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapi(iz,igroup)) / pvapi(iz,igroup)
-  endif
+  ! S = p_key / p_s,key
+  supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapl(iz,igroup)) / pvapl(iz,igroup)
+  supsati(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapi(iz,igroup)) / pvapi(iz,igroup)
 
-  ! Scale S_r by (x_j / x_ref,j)**(nu_j / nu_key) for each secondary reactant
-  ! j, since the vapor-pressure fit assumes each at its reference abundance
-  ! x_ref,j.
+  ! The vapor pressure fit assumes each secondary reactant j at x_ref,j, so S
+  ! scales by (x_j / x_ref,j)**(nu_j / nu_key).
   act = 1._f
   do jgas = 1, NGAS
     if (carma%f_stofact(igroup, jgas) == 0) cycle

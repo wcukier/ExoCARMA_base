@@ -81,7 +81,6 @@ subroutine setupgrow(carma, cstate, rc)
       else ! WC
         coldia    = carma%f_gas(igas)%f_coldia
         wtmol_dif = carma%f_gas(igas)%f_wtmol_dif
-        ! TODO: decide whether growth needs a 1/nu_key factor (legacy ExoCARMA used 0.5 for Mg2SiO4, Al2O3, Na2S)
         diffus(k,igas) = 5._f / (16._f * AVG * coldia**2_f * rhoa_cgs * COLINT) * &
           sqrt(RGAS * t(k) * wtmol_air(k) * (wtmol_dif + wtmol_air(k)) / (2._f * PI * wtmol_dif))
       end if

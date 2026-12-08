@@ -87,12 +87,16 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
   real(kind=f)                         :: ddtp                    ! change in particle temperature in last iteration (K)
   real(kind=f)                         :: plkint                  ! planck intensity
   integer                              :: ikeygas                 ! active key reactant
+  real(kind=f)                         :: nukey                   ! stoichiometric factor of <ikeygas>
   
+  ikeygas = ikey(iz,igroup)
+  nukey   = real(max(carma%f_stofact(igroup, ikeygas), 1), f)
+
   ! <akas> is combined kelvin (curvature) and solute factors.
   !
   ! Ignore solute factor for ice particles.
   if( is_grp_ice(igroup)  )then
-    expon = akelvini(iz,igroup) / rup_wet(iz,ibin,igroup)
+    expon = akelvini(iz,igroup) / (nukey * rup_wet(iz,ibin,igroup))
     expon = max(-POWMAX, expon)
     akas  = exp( expon )
   elseif (igas .eq. igash2so4) then
@@ -160,7 +164,7 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
       !      endif 
       !    endif    ! nelemg(igroup) > 1
 
-    expon = akelvin(iz,igroup)  / rup_wet(iz,ibin,igroup) - argsol 
+    expon = akelvin(iz,igroup)  / (nukey * rup_wet(iz,ibin,igroup)) - argsol 
     expon = max(-POWMAX, expon)
     akas  = exp( expon )
   endif
@@ -171,10 +175,7 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 !          if( (.not. is_grp_ice(igroup)) .and. (akas .lt. 1._f) .and. &
 !              (supsatl(iz,igroup) .lt. 0._f) ) akas = 1._f
 
-  ! <dmdt> is growth rate in mass space [g/s]. The condensate grows by the
-  ! impingement of its active key reactant <ikeygas>, so the kernels are those
-  ! of <ikeygas>.
-  ikeygas = ikey(iz,igroup)
+  ! <dmdt> is growth rate in mass space [g/s].
   g0 =  gro(iz,ibin+1,igroup,ikeygas)
   g1 = gro1(iz,ibin+1,igroup,ikeygas)
   g2 = gro2(iz,igroup,ikeygas)
@@ -188,9 +189,9 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
     pvap = pvapl(iz,igroup)
   endif
 
-  ! The vapor pressure fit is for <igas>; for any other key the equilibrium
-  ! partial pressure is p_a / S_r.
+  ! The vapor pressure fit is for <igas>; for another key, S_j = S**(nu_igas/nu_j).
   if (ikeygas /= igas) then
+    ss   = max(ss + 1._f, 0._f)**(real(carma%f_stofact(igroup, igas), f) / nukey) - 1._f
     pvap = max(gc(iz,ikeygas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz)) * (RGAS / gwtmol_dif(ikeygas)) * t(iz) &
            / max(ss + 1._f, 1.e-30_f)
   end if
@@ -207,14 +208,13 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 
   else
   
-    ! Latent heat per gram of the active key, the gas <g0>, <g1> and <g2>
-    ! are expressed in.
+    ! Latent heat per gram of condensate
     if( is_grp_ice(igroup) )then
       rlh = rlhe(iz,igroup) + rlhm(iz,igroup)
     else
       rlh = rlhe(iz,igroup)
     endif
-    rlh = rlh / (gwtmol_dif(ikeygas) * carma%f_stofact(igroup, ikeygas))
+    rlh = rlh / gwtmol(igroup)
   
     ! The particle temperature must be solved for by iterating, with an
     ! initial guess that the particle temperature is the ambient temperature.
