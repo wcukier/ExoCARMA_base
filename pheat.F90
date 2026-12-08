@@ -86,25 +86,23 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
   real(kind=f)                         :: dtpl                    ! last change in particle temperature (K)
   real(kind=f)                         :: ddtp                    ! change in particle temperature in last iteration (K)
   real(kind=f)                         :: plkint                  ! planck intensity
-  integer                              :: ikeygas                 ! active key reactant
-  real(kind=f)                         :: nukey                   ! stoichiometric factor of <ikeygas>
-  
-  ikeygas = ikey(iz,igroup)
-  nukey   = real(max(carma%f_stofact(igroup, ikeygas), 1), f)
+  integer                              :: ikeygas                 ! key reactant
+  integer                              :: jgas                    ! candidate key reactant
+  real(kind=f)                         :: nuj                     ! stoichiometric factor of <jgas>
+  real(kind=f)                         :: akel                    ! Kelvin exponent per formula unit, times radius [cm]
+  real(kind=f)                         :: akas_j, g0_j, g1_j, g2_j, ss_j, pvap_j, dmdt_j
 
-  ! <akas> is combined kelvin (curvature) and solute factors.
+  ! <akas> is combined kelvin (curvature) and solute factors; the Kelvin
+  ! exponent per formula unit, <akel>/r, is divided by the nu of the key.
   !
   ! Ignore solute factor for ice particles.
   if( is_grp_ice(igroup)  )then
-    expon = akelvini(iz,igroup) / (nukey * rup_wet(iz,ibin,igroup))
-    expon = max(-POWMAX, expon)
-    akas  = exp( expon )
+    akel   = akelvini(iz,igroup)
+    argsol = 0._f
   elseif (igas .eq. igash2so4) then
     argsol = wtpct(iz)/100._f/WTMOL_H2SO4 / &
       ( (1._f - wtpct(iz)/100._f)/WTMOL_H2O + wtpct(iz)/100._f/WTMOL_H2SO4 )
-    expon = akelvin(iz,igroup)  / rup_wet(iz,ibin,igroup)
-    expon = max(-POWMAX, expon)
-    akas  = exp( expon ) * argsol
+    akel   = akelvin(iz,igroup)
   else
 
     argsol = 0._f
@@ -164,9 +162,7 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
       !      endif 
       !    endif    ! nelemg(igroup) > 1
 
-    expon = akelvin(iz,igroup)  / (nukey * rup_wet(iz,ibin,igroup)) - argsol 
-    expon = max(-POWMAX, expon)
-    akas  = exp( expon )
+    akel = akelvin(iz,igroup)
   endif
 
   ! Trick for removing haze droplets from droplet bins:
@@ -175,38 +171,72 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 !          if( (.not. is_grp_ice(igroup)) .and. (akas .lt. 1._f) .and. &
 !              (supsatl(iz,igroup) .lt. 0._f) ) akas = 1._f
 
-  ! <dmdt> is growth rate in mass space [g/s].
-  g0 =  gro(iz,ibin+1,igroup,ikeygas)
-  g1 = gro1(iz,ibin+1,igroup,ikeygas)
-  g2 = gro2(iz,igroup,ikeygas)
-  !write(*,*) iz,ibin,igroup,igas,g0,g1,g2
+  ! LLM-GENERATED — UNVERIFIED (tier: physics)
+  ! <dmdt> is growth rate in mass space [g/s].  The key reactant is the one
+  ! giving the slowest growth or evaporation, the rate-determining step (Gail &
+  ! Sedlmayr 2014, Sect. 12.1); each candidate uses its own kernels, Kelvin
+  ! factor and saturation.  The vapor pressure fit is for <igas>; for another
+  ! reactant, S_j = S**(nu_igas/nu_j).
+  ikeygas = 0
 
-  if( is_grp_ice(igroup) )then
-    ss   = supsati(iz,igroup)
-    pvap = pvapi(iz,igroup)
-  else
-    ss = supsatl(iz,igroup)
-    pvap = pvapl(iz,igroup)
-  endif
+  do jgas = 1, NGAS
+    if ((jgas /= igas) .and. (carma%f_stofact(igroup, jgas) == 0)) cycle
+    nuj = real(max(carma%f_stofact(igroup, jgas), 1), f)
 
-  ! The vapor pressure fit is for <igas>; for another key, S_j = S**(nu_igas/nu_j).
-  if (ikeygas /= igas) then
-    ss   = max(ss + 1._f, 0._f)**(real(carma%f_stofact(igroup, igas), f) / nukey) - 1._f
-    pvap = max(gc(iz,ikeygas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz)) * (RGAS / gwtmol_dif(ikeygas)) * t(iz) &
-           / max(ss + 1._f, 1.e-30_f)
-  end if
+    if (igas .eq. igash2so4) then
+      expon  = akel / rup_wet(iz,ibin,igroup)
+      expon  = max(-POWMAX, expon)
+      akas_j = exp( expon ) * argsol
+    else
+      expon  = akel / (nuj * rup_wet(iz,ibin,igroup)) - argsol
+      expon  = max(-POWMAX, expon)
+      akas_j = exp( expon )
+    endif
+
+    g0_j =  gro(iz,ibin+1,igroup,jgas)
+    g1_j = gro1(iz,ibin+1,igroup,jgas)
+    g2_j = gro2(iz,igroup,jgas)
+
+    if( is_grp_ice(igroup) )then
+      ss_j   = supsati(iz,igroup)
+      pvap_j = pvapi(iz,igroup)
+    else
+      ss_j   = supsatl(iz,igroup)
+      pvap_j = pvapl(iz,igroup)
+    endif
+
+    if (jgas /= igas) then
+      ss_j   = max(ss_j + 1._f, 0._f)**(real(carma%f_stofact(igroup, igas), f) / nuj) - 1._f
+      pvap_j = max(gc(iz,jgas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz)) * (RGAS / gwtmol_dif(jgas)) * t(iz) &
+               / max(ss_j + 1._f, 1.e-30_f)
+    end if
+
+    dmdt_j = pvap_j * ( ss_j + 1._f - akas_j ) * g0_j / ( 1._f + g0_j * g1_j * pvap_j )
+
+    ! Keep the candidate with the smallest |dmdt|; <dmdt> is unset before the
+    ! first.
+    if (ikeygas /= 0) then
+      if (abs(dmdt_j) >= abs(dmdt)) cycle
+    end if
+
+    ikeygas = jgas
+    akas    = akas_j
+    g0      = g0_j
+    g1      = g1_j
+    g2      = g2_j
+    ss      = ss_j
+    pvap    = pvap_j
+    dmdt    = dmdt_j
+  end do
 
 
   ! If particle heating is being considered, then determine qrad and tpart to
   ! determine dmdt.
   !
   ! NOTE: If no optical properties, then can't do the particle heating calculation.
-  if ((.not. do_pheat) .or. (.not. do_mie(igroup))) then
-
-    ! Ignore the qrad term.
-    dmdt = pvap * ( ss + 1._f - akas ) * g0 / ( 1._f + g0 * g1 * pvap )
-
-  else
+  !
+  ! Without particle heating, <dmdt> is the key's rate from the loop above.
+  if (do_pheat .and. do_mie(igroup)) then
   
     ! Latent heat per gram of condensate
     if( is_grp_ice(igroup) )then

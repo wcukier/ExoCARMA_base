@@ -102,7 +102,7 @@ subroutine setupgkern(carma, cstate, rc)
   real(kind=f), allocatable, save :: cache_akelvin(:,:), cache_akelvini(:,:)
   real(kind=f), allocatable, save :: cache_surfacetens(:,:)
   real(kind=f), allocatable, save :: cache_surfctwa(:), cache_surfctiw(:), cache_surfctia(:)
-  real(kind=f), allocatable, save :: cache_desorption(:)
+  real(kind=f), allocatable, save :: cache_desorption(:,:)
   real(kind=f), allocatable, save :: cache_ft(:,:,:,:), cache_thcondnc(:,:,:,:)
 
   ! Fast path: if T,P don't evolve and we have a saved snapshot, restore and return.
@@ -127,7 +127,7 @@ subroutine setupgkern(carma, cstate, rc)
     rhoa_cgs(:, igas) = rhoa(:) / (xmet(:)*ymet(:)*zmet(:))
   end do
 
-  ! Kelvin curvature factor, surface tension, and desorption energy of each
+  ! Kelvin curvature factor, surface tension, and desorption energies of each
   ! condensate (group).
   do igroup = 1, NGROUP
     ielem = ienconc(igroup)
@@ -137,7 +137,7 @@ subroutine setupgkern(carma, cstate, rc)
       akelvin(:,igroup)     = 0._f
       akelvini(:,igroup)    = 0._f
       surfacetens(:,igroup) = 0._f
-      desorption(igroup)    = 0._f
+      desorption(igroup,:)  = 0._f
       cycle
     end if
 
@@ -166,7 +166,7 @@ subroutine setupgkern(carma, cstate, rc)
       akelvini(:,igroup) = 2._f*gwtmol(igroup)*surfctia(:) &
                         / ( t(:)*RHO_W*RGAS )
 
-      desorption(igroup) = 0._f
+      desorption(igroup,:) = 0._f
 
     ! condensing gas is H2SO4
     else if (igas .eq. igash2so4) then
@@ -181,7 +181,7 @@ subroutine setupgkern(carma, cstate, rc)
         ! for water vapor.
         akelvini(k, igroup) = akelvini(k, igroup)
       end do
-      desorption(igroup) = 0._f
+      desorption(igroup,:) = 0._f
     else ! WC
       ! Calculate Kelvin curvature factor for condensate with temperature:
       do k = 1, NZ
@@ -196,12 +196,21 @@ subroutine setupgkern(carma, cstate, rc)
         akelvini(k, igroup) = akelvin(k, igroup)
       end do
 
-      if (carma%f_group(igroup)%f_desorption < 0._f) then
-        if (do_print) write(LUNOPRT,*) 'setupgkern::ERROR - no desorption energy for group ', igroup
-        rc = RC_ERROR
-        return
-      end if
-      desorption(igroup) = carma%f_group(igroup)%f_desorption
+      ! One energy per gas the group consumes, adsorbed on the group's seed.
+      desorption(igroup,:) = 0._f
+
+      do jgas = 1, NGAS
+        if (carma%f_stofact(igroup, jgas) == 0) cycle
+
+        if (carma%f_desorption(igroup, jgas) < 0._f) then
+          if (do_print) write(LUNOPRT,*) 'setupgkern::ERROR - no desorption energy for group ', &
+            igroup, ', gas ', jgas
+          rc = RC_ERROR
+          return
+        end if
+
+        desorption(igroup,jgas) = carma%f_desorption(igroup, jgas)
+      end do
     end if
   end do
 

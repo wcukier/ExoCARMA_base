@@ -40,15 +40,12 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
   integer                        :: ienucto
   integer                        :: ibin_small(NGROUP)
   integer                        :: jgas    ! depleted gas
-  real(kind=f)                   :: g0
-  real(kind=f)                   :: g1
   real(kind=f)                   :: dmdt
   real(kind=f)                   :: dt_adv
   real(kind=f)                   :: dt_exh  ! substep limit from gas exhaustion [s]
   real(kind=f)                   :: demand  ! gas consumption rate of a group [g/cm3/s]
   real(kind=f)                   :: ss
   real(kind=f)                   :: ssold
-  real(kind=f)                   :: pvap
   real(kind=f)                   :: vf_max
 
 
@@ -134,15 +131,16 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
     
               if( is_grp_ice(ig) )then
                 ss = supsati(iz,ig)
-                pvap = pvapi(iz,ig)
               else
                 ss = supsatl(iz,ig)
-                pvap = pvapl(iz,ig)
               endif
-    
-              g0 = gro(iz,ibin_small(ig),ig,igas)
-              g1 = gro1(iz,ibin_small(ig),ig,igas)
-              dmdt = abs( pvap * ss * g0 / ( 1._f + g0*g1*pvap ) )
+
+              ! Growth rate at the upper edge of the smallest populated bin,
+              ! with the same key reactant and Kelvin term as growth uses.
+              call pheat(carma, cstate, iz, ig, iepart, min(ibin_small(ig), NBIN-1), igas, &
+                         dmdt, rc, dtime_save)
+              if (rc < RC_OK) return
+              dmdt = abs(dmdt)
               
               if (dmdt /= 0._f) then
                 dt_adv = min( dt_adv, dm(ibin_small(ig),ig)/dmdt )

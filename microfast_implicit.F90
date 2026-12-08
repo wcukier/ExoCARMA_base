@@ -78,13 +78,8 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   real(kind=f)              :: d_log_gas(NGAS)
   real(kind=f)              :: res_sq, res_sq_try, lambda, d_log_gas_max, piv, tmp
   real(kind=f)              :: dt_explicit
-  real(kind=f)              :: gstar(NGAS)
-  integer                   :: isolve                ! Newton solves this substep (a key swap forces a second)
   integer                   :: iexpand               ! passes over the active set (a gas left out may join)
   logical                   :: added
-  logical                   :: swapped
-  real(kind=f), parameter   :: KEY_HYST = 0.1_f      ! a reactant takes over as key only once its supply is
-                                                     ! this fraction below the current key's
   integer, parameter        :: MAXSWEEP = 10         ! sweeps over the solved gases in the bracketed fallback
   integer, parameter        :: MAXBRK   = 60         ! bracket-shrinking steps per gas in the bracketed
                                                      ! fallback
@@ -100,10 +95,6 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   t_save       = t(iz)
   rlheat0      = rlheat(iz)
   partheat0    = partheat(iz)
-
-  ! Key reactants are chosen from the start-of-substep gas and held fixed while
-  ! the rates are iterated, since a key change is a discontinuity in the rates.
-  call select_keys(gc0, swapped)
 
   if (.not. do_implicit_gas) then
     call microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_suggest, gc0, I_GASCHECK_CLAMP)
@@ -146,159 +137,145 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   end do
 
   ! Newton iteration in ln(g*) from the start-of-substep gas, whose residual the
-  ! explicit pass already gives.  If the converged gas changes a condensate's key
-  ! reactant, the solve is repeated once with the new keys.  A gas outside the
-  ! solve that the converged state moves appreciably joins it, and the solve is
-  ! repeated from the converged gas.
+  ! explicit pass already gives.  A gas outside the solve that the converged
+  ! state moves appreciably joins it, and the solve is repeated from the
+  ! converged gas.
   do i = 1, nactive
     log_gas(i) = log(gc0(iactive(i)))
   end do
 
   do iexpand = 1, NGAS
-    do isolve = 1, 2
-      if ((isolve == 1) .and. (iexpand == 1)) then
-        do i = 1, nactive
-          res(i) = (gc_out(iactive(i)) - gc0(iactive(i))) / gc0(iactive(i))
-        end do
-      else
-        call residual(log_gas, res, rc_pass)
+    if (iexpand == 1) then
+      do i = 1, nactive
+        res(i) = (gc_out(iactive(i)) - gc0(iactive(i))) / gc0(iactive(i))
+      end do
+    else
+      call residual(log_gas, res, rc_pass)
+
+      if (rc_pass < RC_OK) then
+        rc = rc_pass
+        return
+      end if
+
+      gc_out(:) = gc(iz,:)
+    end if
+
+    res_sq          = sum(res(1:nactive)**2)
+    log_gas_best(:) = log_gas(:)
+    res_sq_best     = res_sq
+    converged       = is_converged(log_gas, gc_out)
+
+    iter = 0
+
+    do while ((.not. converged) .and. (iter < implicit_maxit))
+      iter = iter + 1
+
+      ! Finite-difference Jacobian of the residual with respect to ln(g*).
+      do j = 1, nactive
+        log_gas_try(1:nactive) = log_gas(1:nactive)
+        log_gas_try(j)         = log_gas(j) + FD_STEP
+        call residual(log_gas_try, res_try, rc_pass)
 
         if (rc_pass < RC_OK) then
           rc = rc_pass
           return
         end if
 
-        gc_out(:) = gc(iz,:)
-      end if
+        jac(1:nactive, j) = (res_try(1:nactive) - res(1:nactive)) / FD_STEP
+      end do
 
-      res_sq          = sum(res(1:nactive)**2)
-      log_gas_best(:) = log_gas(:)
-      res_sq_best     = res_sq
-      converged       = is_converged(log_gas, gc_out)
+      ! Solve jac * d_log_gas = -res by Gaussian elimination with partial pivoting.
+      d_log_gas(1:nactive) = -res(1:nactive)
 
-      iter = 0
+      do k = 1, nactive
+        ipiv = k
 
-      do while ((.not. converged) .and. (iter < implicit_maxit))
-        iter = iter + 1
-
-        ! Finite-difference Jacobian of the residual with respect to ln(g*).
-        do j = 1, nactive
-          log_gas_try(1:nactive) = log_gas(1:nactive)
-          log_gas_try(j)         = log_gas(j) + FD_STEP
-          call residual(log_gas_try, res_try, rc_pass)
-
-          if (rc_pass < RC_OK) then
-            rc = rc_pass
-            return
-          end if
-
-          jac(1:nactive, j) = (res_try(1:nactive) - res(1:nactive)) / FD_STEP
+        do i = k+1, nactive
+          if (abs(jac(i,k)) > abs(jac(ipiv,k))) ipiv = i
         end do
 
-        ! Solve jac * d_log_gas = -res by Gaussian elimination with partial pivoting.
-        d_log_gas(1:nactive) = -res(1:nactive)
+        if (jac(ipiv,k) == 0._f) exit
 
-        do k = 1, nactive
-          ipiv = k
-
-          do i = k+1, nactive
-            if (abs(jac(i,k)) > abs(jac(ipiv,k))) ipiv = i
+        if (ipiv /= k) then
+          do j = 1, nactive
+            tmp         = jac(k,j)
+            jac(k,j)    = jac(ipiv,j)
+            jac(ipiv,j) = tmp
           end do
 
-          if (jac(ipiv,k) == 0._f) exit
-
-          if (ipiv /= k) then
-            do j = 1, nactive
-              tmp         = jac(k,j)
-              jac(k,j)    = jac(ipiv,j)
-              jac(ipiv,j) = tmp
-            end do
-
-            tmp             = d_log_gas(k)
-            d_log_gas(k)    = d_log_gas(ipiv)
-            d_log_gas(ipiv) = tmp
-          end if
-
-          do i = k+1, nactive
-            piv = jac(i,k) / jac(k,k)
-            jac(i,k:nactive) = jac(i,k:nactive) - piv * jac(k,k:nactive)
-            d_log_gas(i) = d_log_gas(i) - piv * d_log_gas(k)
-          end do
-        end do
-
-        if (any(jac(1:nactive,1:nactive) /= jac(1:nactive,1:nactive))) exit
-
-        do k = nactive, 1, -1
-          if (jac(k,k) == 0._f) exit
-          d_log_gas(k) = (d_log_gas(k) - sum(jac(k,k+1:nactive) * d_log_gas(k+1:nactive))) / jac(k,k)
-        end do
-
-        if (k > 0) exit
-
-        ! Bound the step in ln(g), then backtrack until the residual norm drops.
-        d_log_gas_max = maxval(abs(d_log_gas(1:nactive)))
-        if (d_log_gas_max > MAX_DLN) d_log_gas(1:nactive) = d_log_gas(1:nactive) * (MAX_DLN / d_log_gas_max)
-
-        lambda   = 1._f
-        accepted = .false.
-
-        do ibacktrack = 0, MAXBT
-          log_gas_try(1:nactive) = log_gas(1:nactive) + lambda * d_log_gas(1:nactive)
-          call residual(log_gas_try, res_try, rc_pass)
-
-          if (rc_pass < RC_OK) then
-            rc = rc_pass
-            return
-          end if
-
-          res_sq_try = sum(res_try(1:nactive)**2)
-
-          if (res_sq_try < (1._f - 1.e-4_f * lambda) * res_sq) then
-            accepted = .true.
-            exit
-          end if
-
-          lambda = 0.5_f * lambda
-        end do
-
-        if (.not. accepted) exit
-
-        log_gas(1:nactive) = log_gas_try(1:nactive)
-        res(1:nactive)     = res_try(1:nactive)
-        res_sq             = res_sq_try
-        gc_out(:)          = gc(iz,:)
-
-        if (res_sq < res_sq_best) then
-          log_gas_best(1:nactive) = log_gas(1:nactive)
-          res_sq_best             = res_sq
+          tmp             = d_log_gas(k)
+          d_log_gas(k)    = d_log_gas(ipiv)
+          d_log_gas(ipiv) = tmp
         end if
 
-        converged = is_converged(log_gas, gc_out)
+        do i = k+1, nactive
+          piv = jac(i,k) / jac(k,k)
+          jac(i,k:nactive) = jac(i,k:nactive) - piv * jac(k,k:nactive)
+          d_log_gas(i) = d_log_gas(i) - piv * d_log_gas(k)
+        end do
       end do
 
-      ! Newton needs a residual smooth enough for its slope to point at the root;
-      ! near an exhausted reservoir it is not (nucleation switching on and off,
-      ! bins evaporating away), and the line search stalls.  The bracketed solve
-      ! needs only the sign change of the residual.
-      method = 0
+      if (any(jac(1:nactive,1:nactive) /= jac(1:nactive,1:nactive))) exit
 
-      if (.not. converged) then
-        call bracket_solve(converged, at_switch)
-        if (rc < RC_OK) return
-        if (converged) method = merge(2, 1, at_switch)
+      do k = nactive, 1, -1
+        if (jac(k,k) == 0._f) exit
+        d_log_gas(k) = (d_log_gas(k) - sum(jac(k,k+1:nactive) * d_log_gas(k+1:nactive))) / jac(k,k)
+      end do
+
+      if (k > 0) exit
+
+      ! Bound the step in ln(g), then backtrack until the residual norm drops.
+      d_log_gas_max = maxval(abs(d_log_gas(1:nactive)))
+      if (d_log_gas_max > MAX_DLN) d_log_gas(1:nactive) = d_log_gas(1:nactive) * (MAX_DLN / d_log_gas_max)
+
+      lambda   = 1._f
+      accepted = .false.
+
+      do ibacktrack = 0, MAXBT
+        log_gas_try(1:nactive) = log_gas(1:nactive) + lambda * d_log_gas(1:nactive)
+        call residual(log_gas_try, res_try, rc_pass)
+
+        if (rc_pass < RC_OK) then
+          rc = rc_pass
+          return
+        end if
+
+        res_sq_try = sum(res_try(1:nactive)**2)
+
+        if (res_sq_try < (1._f - 1.e-4_f * lambda) * res_sq) then
+          accepted = .true.
+          exit
+        end if
+
+        lambda = 0.5_f * lambda
+      end do
+
+      if (.not. accepted) exit
+
+      log_gas(1:nactive) = log_gas_try(1:nactive)
+      res(1:nactive)     = res_try(1:nactive)
+      res_sq             = res_sq_try
+      gc_out(:)          = gc(iz,:)
+
+      if (res_sq < res_sq_best) then
+        log_gas_best(1:nactive) = log_gas(1:nactive)
+        res_sq_best             = res_sq
       end if
 
-      if (.not. (converged .and. isolve == 1)) exit
+      converged = is_converged(log_gas, gc_out)
+    end do
 
-      gstar(:) = gc0(:)
+    ! Newton needs a residual smooth enough for its slope to point at the root;
+    ! near an exhausted reservoir it is not (nucleation switching on and off,
+    ! bins evaporating away), and the line search stalls.  The bracketed solve
+    ! needs only the sign change of the residual.
+    method = 0
 
-      do i = 1, nactive
-        gstar(iactive(i)) = exp(log_gas(i))
-      end do
-
-      call select_keys(gstar, swapped)
-      if (.not. swapped) exit
-    end do   ! isolve
+    if (.not. converged) then
+      call bracket_solve(converged, at_switch)
+      if (rc < RC_OK) return
+      if (converged) method = merge(2, 1, at_switch)
+    end if
 
     if (.not. converged) exit
 
@@ -545,54 +522,6 @@ contains
       end if
     end do
   end function converged_or_switched
-
-  !! Make each multi-reactant condensate's key the reactant with the smallest
-  !! impingement supply per formula unit, n_j v_th,j / nu_j (proportional to
-  !! gc_j / M_j**1.5 / nu_j at a common temperature), switching only when the
-  !! newcomer undercuts the current key by KEY_HYST.
-  subroutine select_keys(gc_eval, changed)
-    real(kind=f), intent(in) :: gc_eval(NGAS)
-    logical, intent(out)     :: changed
-    integer                  :: ig, jg, igrow, ikey_cur, ikey_best
-    real(kind=f)             :: supply_cur, supply_best, supply_j
-
-    changed = .false.
-
-    do ig = 1, NGROUP
-      igrow = igrowgas(ienconc(ig))
-      if (igrow == 0) cycle
-      if (count(carma%f_stofact(ig, :) /= 0) < 2) cycle
-      ikey_cur    = ikey(iz,ig)
-      supply_cur  = supply(ig, ikey_cur, gc_eval)
-      ikey_best   = ikey_cur
-      supply_best = supply_cur
-
-      do jg = 1, NGAS
-        if (carma%f_stofact(ig, jg) == 0) cycle
-        supply_j = supply(ig, jg, gc_eval)
-
-        if (supply_j < supply_best) then
-          ikey_best   = jg
-          supply_best = supply_j
-        end if
-      end do
-
-      if ((ikey_best /= ikey_cur) .and. (supply_best < (1._f - KEY_HYST) * supply_cur)) then
-        if (do_printdiag) write(lundiag,'(a,4i4)') 'K', iz, ig, ikey_cur, ikey_best
-        ikey(iz,ig) = ikey_best
-        changed = .true.
-      end if
-    end do
-  end subroutine select_keys
-
-  !! Impingement supply of reactant jg per formula unit of condensate ig.
-  real(kind=f) function supply(ig, jg, gc_eval)
-    integer, intent(in)      :: ig, jg
-    real(kind=f), intent(in) :: gc_eval(NGAS)
-
-    supply = max(gc_eval(jg), 0._f) / (gwtmol_dif(jg) * sqrt(gwtmol_dif(jg))) &
-             / real(carma%f_stofact(ig, jg), f)
-  end function supply
 
   !! Restore the start-of-substep state of the layer.
   subroutine restore()

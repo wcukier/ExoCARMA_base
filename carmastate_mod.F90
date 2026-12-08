@@ -590,7 +590,6 @@ contains
     integer                               :: NBIN
     integer                               :: NGAS
     integer                               :: NWAVE
-    integer                               :: igroup
     
     ! Assume success.
     rc = RC_OK
@@ -790,11 +789,10 @@ contains
           cstate%f_akelvin(NZ,NGROUP), &
           cstate%f_akelvini(NZ,NGROUP), &
           cstate%f_surfacetens(NZ,NGROUP), &
-          cstate%f_desorption(NGROUP), &
+          cstate%f_desorption(NGROUP,NGAS), &
           cstate%f_ft(NZ,NBIN,NGROUP,NGAS), &
           cstate%f_gro(NZ,NBIN,NGROUP,NGAS),  &
           cstate%f_gro1(NZ,NBIN,NGROUP,NGAS),  &
-          cstate%f_ikey(NZ,NGROUP),  &
           cstate%f_gro2(NZ,NGROUP,NGAS),  &
           cstate%f_scrit(NZ,NBIN,NGROUP), &
           !cstate%f_agnuc(NZ,NGAS), &
@@ -856,11 +854,6 @@ contains
         cstate%f_gro(:,:,:,:)  = 0._f
         cstate%f_gro1(:,:,:,:) = 0._f
         cstate%f_gro2(:,:,:)   = 0._f
-
-        ! Each condensate starts every step keyed to the gas of its growth pathway.
-        do igroup = 1, NGROUP
-          cstate%f_ikey(:,igroup) = cstate%f_carma%f_igrowgas(cstate%f_carma%f_group(igroup)%f_ienconc)
-        end do
       end if
       
       if (cstate%f_carma%f_do_coag) then
@@ -1028,7 +1021,6 @@ contains
           cstate%f_ft, &
           cstate%f_gro, &
           cstate%f_gro1, &
-          cstate%f_ikey, &
           cstate%f_gro2, &
           cstate%f_scrit, &
           !cstate%f_agnuc, &

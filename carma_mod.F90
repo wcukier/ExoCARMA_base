@@ -304,6 +304,7 @@ contains
         carma%f_mucos(NELEM,NELEM), &
         carma%f_stofact(NGROUP,NGAS), &
         carma%f_xref(NGROUP,NGAS), &
+        carma%f_desorption(NGROUP,NGAS), &
         stat=ier) 
       if(ier /= 0) then
         if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_Create: ERROR allocating gases, NGAS=", &
@@ -314,6 +315,7 @@ contains
       carma%f_mucos(:,:) = 0._f
       carma%f_stofact(:,:) = 0
       carma%f_xref(:,:) = 0._f
+      carma%f_desorption(:,:) = -1._f
     end if
     
     ! Allocate tables for optical properties, if any are needed.
@@ -1237,6 +1239,7 @@ contains
           carma%f_mucos, &
           carma%f_stofact, &
           carma%f_xref, &
+          carma%f_desorption, &
           stat=ier) 
         if(ier /= 0) then
           if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_Destroy: ERROR deallocating gases, status=", ier
@@ -1399,14 +1402,16 @@ contains
   !! gas's activity relative to it.  It is required (positive) for secondary
   !! gases, which CARMA_InitializeGrowth checks, and unused for the key gas.
   !!
+  !!
   !! @see CARMA_AddGrowth
-  subroutine CARMA_AddGasDepletion(carma, igroup, igas, nu, rc, xref)
+  subroutine CARMA_AddGasDepletion(carma, igroup, igas, nu, rc, xref, desorption)
     type(carma_type), intent(inout)    :: carma    !! the carma object
     integer, intent(in)                :: igroup   !! the group index
     integer, intent(in)                :: igas     !! the gas index
     integer, intent(in)                :: nu       !! stoichiometric coefficient of the gas
     integer, intent(out)               :: rc       !! return code, negative indicates failure
     real(kind=f), intent(in), optional :: xref     !! reference mass mixing ratio [g/g], default 0
+    real(kind=f), intent(in), optional :: desorption !! desorption energy [eV], default -1 (unset)
 
     ! Assume success.
     rc = RC_OK
@@ -1441,6 +1446,8 @@ contains
       end if
       carma%f_xref(igroup, igas) = xref
     end if
+
+    if (present(desorption)) carma%f_desorption(igroup, igas) = desorption
 
     carma%f_stofact(igroup, igas) = nu
 

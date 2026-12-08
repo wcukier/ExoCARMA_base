@@ -40,7 +40,7 @@ contains
 
   subroutine CARMAGROUP_Create(carma, igroup, name, rmin, rmrat, wtmol, ishape, eshape, is_ice, &
       rho_cond, surften_0, vp_offset, vp_tcoeff, ivaprtn, rc, &
-      wtmol_core, is_type3, surften_slope, vp_metcoeff, vp_logpcoeff, lat_heat_e, desorption, &
+      wtmol_core, is_type3, surften_slope, vp_metcoeff, vp_logpcoeff, lat_heat_e, &
       irhswell, irhswcomp, refidx, do_mie, do_wetdep, do_drydep, do_vtran, solfac, scavcoef, shortname, &
       cnsttype, maxbin, ifallrtn, is_cloud, rmassmin, rm, fdim, imiertn, is_sulfate, dpc_threshold, &
       qext, ssa, asym)
@@ -65,7 +65,6 @@ contains
     real(kind=f), optional, intent(in)          :: vp_metcoeff         !! vapor pressure = 10**(vp_offset - vp_tcoeff/Temperature - vp_metcoeff*metallicity - vp_logpcoeff * log10(Pressure))
     real(kind=f), optional, intent(in)          :: vp_logpcoeff        !! vapor pressure = 10**(vp_offset - vp_tcoeff/Temperature - vp_metcoeff*metallicity - vp_logpcoeff * log10(Pressure))
     real(kind=f), optional, intent(in)          :: lat_heat_e          !! Latent heat of evaporation per gram of growth gas [cm^2/s^2] WC
-    real(kind=f), optional, intent(in)          :: desorption          !! Desorption energy [eV]; required (>= 0) unless the growth gas is water or H2SO4 WC
     integer, optional, intent(in)               :: irhswell            !! the parameterization for particle swelling from relative humidity [I_FITZGERALD | I_GERBER]
     integer, optional, intent(in)               :: irhswcomp           !! the composition for particle swelling from relative humidity [I_FITZGERALD | I_GERBER]
     complex(kind=f), optional, intent(in)       :: refidx(carma%f_NWAVE) !! refractive index for the particle
@@ -206,7 +205,6 @@ contains
     carma%f_group(igroup)%f_vp_metcoeff = 0._f
     carma%f_group(igroup)%f_vp_logpcoeff = 0._f
     carma%f_group(igroup)%f_lat_heat_e  = -1.0_f
-    carma%f_group(igroup)%f_desorption  = -1.0_f
 
     ! Set optional parameters.
     if (present(irhswell))   carma%f_group(igroup)%f_irhswell     = irhswell
@@ -235,7 +233,6 @@ contains
     if (present(vp_metcoeff))   carma%f_group(igroup)%f_vp_metcoeff   = vp_metcoeff
     if (present(vp_logpcoeff))  carma%f_group(igroup)%f_vp_logpcoeff  = vp_logpcoeff
     if (present(lat_heat_e))    carma%f_group(igroup)%f_lat_heat_e    = lat_heat_e
-    if (present(desorption))    carma%f_group(igroup)%f_desorption    = desorption
 
     
     ! Initialize other properties.

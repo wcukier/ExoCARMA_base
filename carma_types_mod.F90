@@ -175,7 +175,6 @@ module carma_types_mod
     !   surften_slope Slope of surface tension with temperature,
     !               surften = surften_0 - surften_slope*T [dyne/cm/K]
     !   lat_heat_e  Latent heat of evaporation per gram of growth gas [cm^2/s^2]
-    !   desorption  Desorption energy [eV]; required (>= 0) unless the growth gas is water or H2SO4
     !   is_type3    1 for a type III reaction (Helling & Woitke 2006), else 0
     !   vp_offset   Constant term of the vapor pressure fit,
     !               log10(pvap) = vp_offset - vp_tcoeff/T - vp_metcoeff*[Fe/H]
@@ -236,7 +235,6 @@ module carma_types_mod
     real(kind=f)                                :: f_surften_0     ! WC
     real(kind=f)                                :: f_surften_slope ! WC
     real(kind=f)                                :: f_lat_heat_e    ! WC
-    real(kind=f)                                :: f_desorption    ! WC
     integer                                     :: f_is_type3      ! WC
     real(kind=f)                                :: f_vp_offset     ! WC
     real(kind=f)                                :: f_vp_tcoeff     ! WC
@@ -424,6 +422,9 @@ module carma_types_mod
     !               key gas included                                      {CARMA_AddGasDepletion}
     !   xref        Reference mass mixing ratio of each secondary reactant in the
     !               condensate's vapor-pressure fit [g/g]                 {CARMA_AddGasDepletion}
+    !   desorption  Desorption energy of each gas a group consumes, adsorbed on the
+    !               group's seed [eV]; required (>= 0) unless the growth gas is
+    !               water or H2SO4                                        {CARMA_AddGasDepletion}
     !   nnucelem    Number of elements that nucleate into an element      {CARMA_InitializeGrowth}
     !   inucelem    Elements that nucleate into an element                {CARMA_InitializeGrowth}
     !   nnucbin     Number of source bins that nucleate into a target bin {CARMA_InitializeGrowth}
@@ -488,6 +489,7 @@ module carma_types_mod
     real(kind=f), allocatable, dimension(:,:)     :: f_mucos        ! (NELEM,NELEM)
     integer, allocatable, dimension(:,:)          :: f_stofact      ! (NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:)     :: f_xref         ! (NGROUP,NGAS)
+    real(kind=f), allocatable, dimension(:,:)     :: f_desorption   ! (NGROUP,NGAS)
     integer, allocatable, dimension(:)            :: f_igrowgas     ! NELEM
     integer, allocatable, dimension(:)            :: f_nnuc2elem    ! NELEM
     integer, allocatable, dimension(:)            :: f_ievp2elem    ! NELEM
@@ -945,11 +947,10 @@ module carma_types_mod
     !   akelvin   Exponential arg. in curvature term for growth       {setupgkern}
     !   akelvini  Curvature term for ice                              {setupgkern}
     !   surfacetens Surface tension of the condensate [dyne/cm]       {setupgkern}
-    !   desorption Desorption energy of the condensate [eV]           {setupgkern}
+    !   desorption Desorption energy of each gas a group consumes [eV] {setupgkern}
     !   ft        Ventilation factor, per key gas                     {setupgkern}
     !   gro       Growth kernel, per key gas [UNITS?]                 {setupgkern}
     !   gro1      Growth kernel conduction term, per key gas [UNITS?] {setupgkern}
-    !   ikey      Active key reactant of each condensate               {microfast_implicit}
     !   gro2      Growth kernel radiation term, per key gas [UNITS?]  {setupgkern}
     !   supsatl   Supersaturation of vapor w.r.t. liquid water [dimless]
     !   supsati   Supersaturation of vapor w.r.t. ice [dimless]                  
@@ -973,11 +974,10 @@ module carma_types_mod
     real(kind=f), allocatable, dimension(:,:)    :: f_akelvin    ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_akelvini   ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_surfacetens   ! (NZ,NGROUP)
-    real(kind=f), allocatable, dimension(:)    :: f_desorption   ! (NGROUP)
+    real(kind=f), allocatable, dimension(:,:)  :: f_desorption   ! (NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:,:,:) :: f_ft        ! (NZ,NBIN,NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:,:,:) :: f_gro       ! (NZ,NBIN,NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:,:,:) :: f_gro1      ! (NZ,NBIN,NGROUP,NGAS)
-    integer, allocatable, dimension(:,:)          :: f_ikey      ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:,:)  :: f_gro2       ! (NZ,NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:)    :: f_supsatl    ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_supsati    ! (NZ,NGROUP)

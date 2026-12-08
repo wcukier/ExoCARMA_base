@@ -167,7 +167,6 @@
 #define implicit_rtol      carma%f_implicit_rtol
 #define implicit_maxit     carma%f_implicit_maxit
 #define xref               carma%f_xref
-#define ikey               cstate%f_ikey
 #define ifall         carma%f_ifall
 #define icoagop       carma%f_icoagop
 #define icollec       carma%f_icollec
