@@ -302,8 +302,7 @@ contains
       allocate( &
         carma%f_gas(NGAS), &
         carma%f_mucos(NELEM,NELEM), &
-        carma%f_nu_dep(NGROUP,NGAS), &
-        carma%f_dgas_dcond(NGROUP,NGAS), &
+        carma%f_stofact(NGROUP,NGAS), &
         carma%f_xref(NGROUP,NGAS), &
         stat=ier) 
       if(ier /= 0) then
@@ -313,8 +312,7 @@ contains
         return
       endif
       carma%f_mucos(:,:) = 0._f
-      carma%f_nu_dep(:,:) = 0
-      carma%f_dgas_dcond(:,:) = 0._f
+      carma%f_stofact(:,:) = 0
       carma%f_xref(:,:) = 0._f
     end if
     
@@ -527,6 +525,7 @@ contains
     logical                            :: bad_grid
     integer                            :: igroup   ! group index
     integer                            :: igas     ! gas index
+    integer                            :: jgas     ! secondary reactant index
     integer                            :: isol     ! solute index
     integer                            :: ielem    ! element index
     integer                            :: ibin     ! bin index
@@ -953,30 +952,27 @@ contains
       return
     end if
 
-    ! Build the gas-depletion tables. Each group depletes its key gas with its
-    ! stofact and any secondary gases registered by CARMA_AddGasDepletion.
-    ! dgas_dcond is the gas mass consumed per unit condensate mass.
+    ! stofact(igroup, igas) is the moles of gas igas consumed per mole of
+    ! condensate igroup, registered by CARMA_AddGasDepletion; the key gas
+    ! defaults to 1 if not registered. Every secondary reactant needs the
+    ! reference abundance xref its supersaturation scaling is relative to.
     if (carma%f_NGAS > 0) then
       do igroup = 1, carma%f_NGROUP
         ielem = carma%f_group(igroup)%f_ienconc
         if (ielem == 0) cycle
         igas = carma%f_igrowgas(ielem)
-        if (igas /= 0) then
-          if ((carma%f_nu_dep(igroup, igas) /= 0) .and. &
-              (carma%f_nu_dep(igroup, igas) /= carma%f_group(igroup)%f_stofact)) then
+        if (igas == 0) cycle
+        if (carma%f_stofact(igroup, igas) == 0) carma%f_stofact(igroup, igas) = 1
+
+        do jgas = 1, carma%f_NGAS
+          if (jgas == igas) cycle
+          if (carma%f_stofact(igroup, jgas) == 0) cycle
+          if (carma%f_xref(igroup, jgas) <= 0._f) then
             if (carma%f_do_print) write(carma%f_LUNOPRT,*) &
-              'CARMA_InitializeGrowth::ERROR - key-gas depletion coefficient does not match stofact for group ', igroup
+              'CARMA_InitializeGrowth::ERROR - secondary reactant ', jgas, &
+              ' of group ', igroup, ' needs a positive xref.'
             rc = RC_ERROR
             return
-          end if
-          carma%f_nu_dep(igroup, igas) = carma%f_group(igroup)%f_stofact
-        end if
-
-        carma%f_dgas_dcond(igroup, :) = 0._f
-        do igas = 1, carma%f_NGAS
-          if (carma%f_nu_dep(igroup, igas) /= 0) then
-            carma%f_dgas_dcond(igroup, igas) = carma%f_gas(igas)%f_wtmol_dif &
-              / carma%f_group(igroup)%f_wtmol * carma%f_nu_dep(igroup, igas)
           end if
         end do
       end do
@@ -1239,8 +1235,7 @@ contains
         deallocate( &
           carma%f_gas, &
           carma%f_mucos, &
-          carma%f_nu_dep, &
-          carma%f_dgas_dcond, &
+          carma%f_stofact, &
           carma%f_xref, &
           stat=ier) 
         if(ier /= 0) then
@@ -1394,15 +1389,15 @@ contains
 
   !! Register that condensation of group <i>igroup</i> also consumes gas
   !! <i>igas</i> with stoichiometric coefficient <i>nu</i> (moles of gas per
-  !! mole of condensate).  The key (kinetically limiting) gas is registered
-  !! automatically from the group's growth pathway and stofact; use this for
-  !! the secondary gases of a multi-educt reaction (e.g. Mg for MgSiO3 when
-  !! SiO is the key gas).
+  !! mole of condensate), stored as stofact(igroup, igas).  Use this for the
+  !! key (kinetically limiting) gas, which defaults to 1 if not registered,
+  !! and for the secondary gases of a multi-educt reaction (e.g. Mg for
+  !! MgSiO3 when SiO is the key gas).
   !!
-  !! <i>xref</i> is the mass mixing ratio of the gas implicit in the group's
-  !! vapor-pressure fit.  The condensate's supersaturation scales with the
-  !! gas's activity relative to it; without it (or with 0) the gas does not
-  !! scale the supersaturation and cannot become the key reactant.
+  !! <i>xref</i> is the mass mixing ratio of a secondary gas implicit in the
+  !! group's vapor-pressure fit.  The condensate's supersaturation scales with the
+  !! gas's activity relative to it.  It is required (positive) for secondary
+  !! gases, which CARMA_InitializeGrowth checks, and unused for the key gas.
   !!
   !! @see CARMA_AddGrowth
   subroutine CARMA_AddGasDepletion(carma, igroup, igas, nu, rc, xref)
@@ -1447,7 +1442,7 @@ contains
       carma%f_xref(igroup, igas) = xref
     end if
 
-    carma%f_nu_dep(igroup, igas) = nu
+    carma%f_stofact(igroup, igas) = nu
 
     return
   end subroutine CARMA_AddGasDepletion

@@ -647,7 +647,7 @@ contains
         cstate%f_wtpct(NZ), &
         cstate%f_rmu(NZ), &
         cstate%f_thcond(NZ), &
-        cstate%f_thcondnc(NZ,NBIN,NGROUP), &
+        cstate%f_thcondnc(NZ,NBIN,NGROUP,NGAS), &
         cstate%f_dpc_sed(NBIN,NELEM), &
         cstate%f_pconmax(NZ,NGROUP), &
         cstate%f_pcl(NZ,NBIN,NELEM), &
@@ -667,6 +667,9 @@ contains
       cstate%f_sedimentationflux(:,:)   = 0._f
       cstate%f_cldfrc(:)      = 1._f
       cstate%f_rhcrit(:)      = 1._f
+
+      ! Set by setupgkern only for the gases each group can grow by.
+      cstate%f_thcondnc(:,:,:,:) = 0._f
       
       ! Allocate the last fields if they are needed for substepping.
       if (cstate%f_carma%f_do_substep) then
@@ -788,13 +791,11 @@ contains
           cstate%f_akelvini(NZ,NGROUP), &
           cstate%f_surfacetens(NZ,NGROUP), &
           cstate%f_desorption(NGROUP), &
-          cstate%f_ft(NZ,NBIN,NGROUP), &
-          cstate%f_gro(NZ,NBIN,NGROUP),  &
-          cstate%f_gro1(NZ,NBIN,NGROUP),  &
-          cstate%f_grok(NZ,NBIN,NGROUP,NGAS),  &
-          cstate%f_gro1k(NZ,NBIN,NGROUP,NGAS),  &
+          cstate%f_ft(NZ,NBIN,NGROUP,NGAS), &
+          cstate%f_gro(NZ,NBIN,NGROUP,NGAS),  &
+          cstate%f_gro1(NZ,NBIN,NGROUP,NGAS),  &
           cstate%f_ikey(NZ,NGROUP),  &
-          cstate%f_gro2(NZ,NGROUP),  &
+          cstate%f_gro2(NZ,NGROUP,NGAS),  &
           cstate%f_scrit(NZ,NBIN,NGROUP), &
           !cstate%f_agnuc(NZ,NGAS), &
           !cstate%f_deltafg(NZ,NGAS), &
@@ -850,9 +851,13 @@ contains
         
         cstate%f_radint(:,:) = 0._f
 
+        ! The growth kernels are set only for the gases each group can grow by.
+        cstate%f_ft(:,:,:,:)   = 0._f
+        cstate%f_gro(:,:,:,:)  = 0._f
+        cstate%f_gro1(:,:,:,:) = 0._f
+        cstate%f_gro2(:,:,:)   = 0._f
+
         ! Each condensate starts every step keyed to the gas of its growth pathway.
-        cstate%f_grok(:,:,:,:)  = 0._f
-        cstate%f_gro1k(:,:,:,:) = 0._f
         do igroup = 1, NGROUP
           cstate%f_ikey(:,igroup) = cstate%f_carma%f_igrowgas(cstate%f_carma%f_group(igroup)%f_ienconc)
         end do
@@ -1023,8 +1028,6 @@ contains
           cstate%f_ft, &
           cstate%f_gro, &
           cstate%f_gro1, &
-          cstate%f_grok, &
-          cstate%f_gro1k, &
           cstate%f_ikey, &
           cstate%f_gro2, &
           cstate%f_scrit, &

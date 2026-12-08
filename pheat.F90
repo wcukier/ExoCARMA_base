@@ -86,7 +86,7 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
   real(kind=f)                         :: dtpl                    ! last change in particle temperature (K)
   real(kind=f)                         :: ddtp                    ! change in particle temperature in last iteration (K)
   real(kind=f)                         :: plkint                  ! planck intensity
-  integer                              :: ia                      ! active key reactant
+  integer                              :: ikeygas                 ! active key reactant
   
   ! <akas> is combined kelvin (curvature) and solute factors.
   !
@@ -171,10 +171,13 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 !          if( (.not. is_grp_ice(igroup)) .and. (akas .lt. 1._f) .and. &
 !              (supsatl(iz,igroup) .lt. 0._f) ) akas = 1._f
 
-  ! <dmdt> is growth rate in mass space [g/s].
-  g0 =  gro(iz,ibin+1,igroup)
-  g1 = gro1(iz,ibin+1,igroup)
-  g2 = gro2(iz,igroup)
+  ! <dmdt> is growth rate in mass space [g/s]. The condensate grows by the
+  ! impingement of its active key reactant <ikeygas>, so the kernels are those
+  ! of <ikeygas>.
+  ikeygas = ikey(iz,igroup)
+  g0 =  gro(iz,ibin+1,igroup,ikeygas)
+  g1 = gro1(iz,ibin+1,igroup,ikeygas)
+  g2 = gro2(iz,igroup,ikeygas)
   !write(*,*) iz,ibin,igroup,igas,g0,g1,g2
 
   if( is_grp_ice(igroup) )then
@@ -185,13 +188,10 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
     pvap = pvapl(iz,igroup)
   endif
 
-  ! A condensate whose key reactant has swapped grows by the impingement of
-  ! that reactant: its kernels, and its equilibrium partial pressure p_a / S_r.
-  ia = ikey(iz,igroup)
-  if ((ia /= igas) .and. (ia /= 0)) then
-    g0   = grok(iz,ibin+1,igroup,ia)
-    g1   = gro1k(iz,ibin+1,igroup,ia)
-    pvap = max(gc(iz,ia), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz)) * (RGAS / gwtmol_dif(ia)) * t(iz) &
+  ! The vapor pressure fit is for <igas>; for any other key the equilibrium
+  ! partial pressure is p_a / S_r.
+  if (ikeygas /= igas) then
+    pvap = max(gc(iz,ikeygas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz)) * (RGAS / gwtmol_dif(ikeygas)) * t(iz) &
            / max(ss + 1._f, 1.e-30_f)
   end if
 
@@ -207,12 +207,14 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 
   else
   
-    ! Latent heat of condensing gas 
+    ! Latent heat per gram of the active key, the gas <g0>, <g1> and <g2>
+    ! are expressed in.
     if( is_grp_ice(igroup) )then
       rlh = rlhe(iz,igroup) + rlhm(iz,igroup)
     else
       rlh = rlhe(iz,igroup)
     endif
+    rlh = rlh / (gwtmol_dif(ikeygas) * carma%f_stofact(igroup, ikeygas))
   
     ! The particle temperature must be solved for by iterating, with an
     ! initial guess that the particle temperature is the ambient temperature.
@@ -299,12 +301,12 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
       ! energy being absorbed.
       if ((dmdt * dtime_in) .le. (- rmass(ibin+1, igroup))) then
         dtp = ((rlh * (- rmass(ibin+1, igroup) / dtime_in)) + qrad) / &
-               (4._f * PI * rlow_wet(iz,ibin+1,igroup) * thcondnc(iz,ibin+1,igroup) &
-		* ft(iz,ibin+1,igroup))
+               (4._f * PI * rlow_wet(iz,ibin+1,igroup) * thcondnc(iz,ibin+1,igroup,ikeygas) &
+		* ft(iz,ibin+1,igroup,ikeygas))
       else
         dtp = ((rlh * dmdt) + qrad) / &
-               (4._f * PI * rlow_wet(iz,ibin+1,igroup) * thcondnc(iz,ibin+1,igroup) &
-		* ft(iz,ibin+1,igroup))
+               (4._f * PI * rlow_wet(iz,ibin+1,igroup) * thcondnc(iz,ibin+1,igroup,ikeygas) &
+		* ft(iz,ibin+1,igroup,ikeygas))
       end if
 
       tp = t(iz) + dtp
@@ -356,8 +358,8 @@ subroutine pheat(carma, cstate, iz, igroup, iepart, ibin, igas, dmdt, rc, dtime_
 
         ! Now add in the heating from thermal conduction.
         phprod(iz) = phprod(iz) + 4._f * PI * rlow_wet(iz,ibin+1,igroup) * &
-		thcondnc(iz,ibin+1,igroup) * &
-                ft(iz,ibin+1,igroup) * dtp * pc(iz,ibin+1,iepart) &
+		thcondnc(iz,ibin+1,igroup,ikeygas) * &
+                ft(iz,ibin+1,igroup,ikeygas) * dtp * pc(iz,ibin+1,iepart) &
 		/ (CP * rhoa(iz))
       end if
     end if

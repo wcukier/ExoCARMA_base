@@ -36,8 +36,7 @@ subroutine gsolve(carma, cstate, iz, previous_ice, previous_liquid, previous_rlh
                                                       !! only reduced, and set only on RC_WARNING_RETRY
   real(kind=f), intent(in)             :: gc_base(NGAS) !! gas at the start of the substep [g/x/y/z]; the condensate
                                                         !! change is applied to this, not to the gc the rates saw
-  integer, intent(in)                  :: gas_check   !! 0 = no positivity/threshold checks, 1 = checks that request a
-                                                      !! retry but never clamp, 2 = checks with the clamp at maxretries
+  integer, intent(in)                  :: gas_check   !! positivity/threshold checks on the updated gas (I_GASCHECK_...)
 
   ! Local Variables
   integer                              :: igas    !! gas index
@@ -51,7 +50,6 @@ subroutine gsolve(carma, cstate, iz, previous_ice, previous_liquid, previous_rlh
   real(kind=f)                         :: total_rlheat         ! latent heat of condensate [erg]
   real(kind=f)                         :: gc_threshold         ! threshold for changes to gc
   real(kind=f)                         :: net_prod             ! net gas production rate [g/cm3/s]
-  real(kind=f), parameter              :: DT_SAFETY = 0.5_f    ! margin on rate-informed substep suggestions
   
   
   1 format(/,'gsolve::ERROR - negtive gas concentration for ',a,' : iz=',i4,',lat=', &
@@ -88,16 +86,17 @@ subroutine gsolve(carma, cstate, iz, previous_ice, previous_liquid, previous_rlh
 
     gc(iz,igas) = gc_base(igas) + dtime_in * (gasprod(igas,iz) + phochemprod_gas(iz,igas))
 
-    if (gas_check == 0) cycle
+    if (gas_check == I_GASCHECK_NONE) cycle
 
     ! Don't let the gas concentration go negative.
     if (gc(iz,igas) < 0.0_f) then
       ! Diagnostic of the failing gas
       if (do_printdiag) write(lundiag,'(a,2i4,f6.0,4es15.6e3,i2,*(es13.4e3))') 'F', iz, igas, nretries_in, dtime_in, gc_old, &
-        gasprod(igas,iz), phochemprod_gas(iz,igas), merge(1, 0, nretries_in == maxretries .and. gas_check == 2), &
+        gasprod(igas,iz), phochemprod_gas(iz,igas), &
+        merge(1, 0, nretries_in == maxretries .and. gas_check == I_GASCHECK_CLAMP), &
         (supsatl(iz,ig), ig = 1, NGROUP)
       if (do_substep) then
-        if (nretries_in == maxretries .and. gas_check == 2) then 
+        if (nretries_in == maxretries .and. gas_check == I_GASCHECK_CLAMP) then 
           !if (do_print) write(LUNOPRT,1) trim(gasname(igas)), iz, &
           !      lat, lon, gc(iz,igas), gasprod(igas), &
           !      supsati(iz,igas), supsatl(iz,igas), t(iz)

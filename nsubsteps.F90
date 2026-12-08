@@ -46,7 +46,6 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
   real(kind=f)                   :: dt_adv
   real(kind=f)                   :: dt_exh  ! substep limit from gas exhaustion [s]
   real(kind=f)                   :: demand  ! gas consumption rate of a group [g/cm3/s]
-  real(kind=f), parameter        :: DT_SAFETY = 0.5_f  ! margin on the exhaustion estimate
   real(kind=f)                   :: ss
   real(kind=f)                   :: ssold
   real(kind=f)                   :: pvap
@@ -141,8 +140,8 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
                 pvap = pvapl(iz,ig)
               endif
     
-              g0 = gro(iz,ibin_small(ig),ig)
-              g1 = gro1(iz,ibin_small(ig),ig)
+              g0 = gro(iz,ibin_small(ig),ig,igas)
+              g1 = gro1(iz,ibin_small(ig),ig,igas)
               dmdt = abs( pvap * ss * g0 / ( 1._f + g0*g1*pvap ) )
               
               if (dmdt /= 0._f) then
@@ -152,8 +151,9 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
                 ! fraction DT_SAFETY of each gas the group depletes.
                 if (ss > 0._f) then
                 do jgas = 1, NGAS
-                  if (carma%f_dgas_dcond(ig, jgas) == 0._f) cycle
-                  demand = dmdt * pconmax(iz,ig) * carma%f_dgas_dcond(ig, jgas)
+                  if (carma%f_stofact(ig, jgas) == 0) cycle
+                  demand = dmdt * pconmax(iz,ig) &
+                         * (gwtmol_dif(jgas) / gwtmol(ig) * carma%f_stofact(ig, jgas))
                   if (demand > 0._f .and. gc(iz,jgas) > 0._f) then
                     dt_exh = min( dt_exh, DT_SAFETY * gc(iz,jgas) / demand )
                   end if

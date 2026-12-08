@@ -34,13 +34,13 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
                                                       !! only reduced, and set only on RC_WARNING_RETRY
   real(kind=f), intent(in)             :: gc_base(NGAS) !! gas at the start of the substep, to which gsolve applies
                                                         !! the condensate change [g/x/y/z]
-  integer, intent(in)                  :: gas_check   !! gsolve check mode (0 none, 1 retry only, 2 retry and clamp)
+  integer, intent(in)                  :: gas_check   !! gsolve checks on the updated gas (I_GASCHECK_...)
 
   ! Local Variables
   integer                              :: ielem   ! element index
   integer                              :: ibin    ! bin index
   integer                              :: igas    ! gas index
-  integer                              :: jgroup  ! group index for supersaturation checks
+  integer                              :: igroup  ! group index
   integer                              :: igrp    ! group index (rnuclgsum precompute)
   integer                              :: jgrp    ! source group index (rnuclgsum precompute)
   real(kind=f)                         :: previous_ice(NGAS)      ! total ice at the start of substep
@@ -54,7 +54,6 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
   real(kind=f)                         :: srat1
   real(kind=f)                         :: srat2
   real(kind=f)                         :: s_threshold
-  real(kind=f), parameter              :: DT_SAFETY = 0.5_f  ! margin on rate-informed substep suggestions
 
   1 format(/,'microfast::ERROR - excessive change in supersaturation for ',a,' : iz=',i4,',lat=', &
               f7.2,',lon=',f7.2,',srat=',e10.3,',supsatiold=',e10.3,',supsatlold=',e10.3,',supsati=',e10.3, &
@@ -88,12 +87,12 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
 
        
 
-    do jgroup = 1, NGROUP
-      call supersat(carma, cstate, iz, jgroup, rc)
+    do igroup = 1, NGROUP
+      call supersat(carma, cstate, iz, igroup, rc)
       if (rc < RC_OK) return
 
-      previous_supsati(jgroup) = supsati(iz, jgroup)
-      previous_supsatl(jgroup) = supsatl(iz, jgroup)
+      previous_supsati(igroup) = supsati(iz, igroup)
+      previous_supsatl(igroup) = supsatl(iz, igroup)
     end do
     
     ! Have water vapor and sulfuric acid been defined?
@@ -231,23 +230,23 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
 
   !  Update saturation ratios
   if (do_grow .or. do_thermo) then
-    do jgroup = 1, NGROUP
+    do igroup = 1, NGROUP
 
-      call supersat(carma, cstate, iz, jgroup, rc)
+      call supersat(carma, cstate, iz, igroup, rc)
       if (rc < RC_OK) return
 
       ! Thresholds are per gas; skip groups that do not grow.
-      igas = igrowgas(ienconc(jgroup))
+      igas = igrowgas(ienconc(igroup))
       if (igas == 0) cycle
 
       ! Check to see how much the supersaturation changed during this step. If it
       ! has changed to much, then cause a retry.
       if (t(iz) >= 0._f) then
-        supsatold = previous_supsatl(jgroup)
-        supsatnew = supsatl(iz,jgroup)
+        supsatold = previous_supsatl(igroup)
+        supsatnew = supsatl(iz,igroup)
       else
-        supsatold = previous_supsati(jgroup)
-        supsatnew = supsati(iz,jgroup)
+        supsatold = previous_supsati(igroup)
+        supsatnew = supsati(iz,igroup)
       end if
 
       ! If ds_threshold is positive, then it indicates that the criteria should
@@ -274,10 +273,10 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
             if (do_substep) then
               if (nretries_in == maxretries) then 
                 if (do_print) write(LUNOPRT,1) trim(gasname(igas)), iz, &
-		              lat, lon, srat, previous_supsati(jgroup), previous_supsatl(jgroup), &
-                supsati(iz, jgroup), supsatl(iz,jgroup), t(iz)       
-                if (do_print) write(LUNOPRT,2) gcl(iz,igas), supsatiold(iz, jgroup), &
-		              supsatlold(iz,jgroup), told(iz), d_gc(iz, igas), d_t(iz)
+		              lat, lon, srat, previous_supsati(igroup), previous_supsatl(igroup), &
+                supsati(iz, igroup), supsatl(iz,igroup), t(iz)       
+                if (do_print) write(LUNOPRT,2) gcl(iz,igas), supsatiold(iz, igroup), &
+		              supsatlold(iz,igroup), told(iz), d_gc(iz, igas), d_t(iz)
               end if
 
               ! Suggest the substep that would hold the fractional
@@ -291,7 +290,7 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
             else
               if (do_print) write(LUNOPRT,1) trim(gasname(igas)), &
 		              iz, lat, lon, gc(iz,igas), gasprod(igas,iz), &
-                  supsati(iz, jgroup), supsatl(iz,jgroup), t(iz)
+                  supsati(iz, igroup), supsatl(iz,igroup), t(iz)
             end if
           end if
         end if
@@ -328,15 +327,15 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
           if (do_substep) then
             if (nretries_in == maxretries) then 
               if (do_print) write(LUNOPRT,1) trim(gasname(igas)), iz, &
-		              lat, lon, previous_supsati(jgroup), previous_supsatl(jgroup), &
-              	  supsati(iz, jgroup), supsatl(iz,jgroup), t(iz)
-              if (do_print) write(LUNOPRT,3) gcl(iz,igas), supsatiold(iz, jgroup), &
-	              	supsatlold(iz,jgroup), told(iz), d_gc(iz, igas), d_t(iz)
+		              lat, lon, previous_supsati(igroup), previous_supsatl(igroup), &
+              	  supsati(iz, igroup), supsatl(iz,igroup), t(iz)
+              if (do_print) write(LUNOPRT,3) gcl(iz,igas), supsatiold(iz, igroup), &
+	              	supsatlold(iz,igroup), told(iz), d_gc(iz, igas), d_t(iz)
             end if
           else
             if (do_print) write(LUNOPRT,1) trim(gasname(igas)), iz, &
 		              lat, lon, gc(iz,igas), gasprod(igas,iz), &
-              	  supsati(iz, jgroup), supsatl(iz,jgroup), t(iz)
+              	  supsati(iz, igroup), supsatl(iz,igroup), t(iz)
           end if
 
           ! Suggest the substep that would just reach the zero crossing

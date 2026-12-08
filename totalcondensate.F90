@@ -41,11 +41,11 @@ subroutine totalcondensate(carma, cstate, iz, total_ice, total_liquid, total_rlh
   integer                              :: ielem   ! element index
   integer                              :: i
   integer                              :: jgas    ! depleted gas index
-  integer                              :: jgroup  ! group of the volatile core
+  integer                              :: igroupcore  ! group of the volatile core
   real(kind=f)                         :: coremass
   real(kind=f)                         :: volatilemass
-  real(kind=f)                         :: sto_vol      ! g gas per g condensate for this group
-  real(kind=f)                         :: sto_core     ! g gas per g condensate for the volatile core
+  real(kind=f)                         :: sto_j        ! g of gas jgas per g condensate
+  real(kind=f)                         :: rlh          ! latent heat of the condensate [erg/mol]
 
 
   ! Initialize local variables for keeping track of gas changes due
@@ -72,9 +72,6 @@ subroutine totalcondensate(carma, cstate, iz, total_ice, total_liquid, total_rlh
 
     if ((itype(ielem) == I_VOLATILE) .and. (igas /= 0)) then
 
-      ! Mass of key gas consumed per mass of condensate, for the latent heat
-      sto_vol = carma%f_dgas_dcond(igroup, igas)
-
       do ibin = 1, NBIN
    
         ! If this group has core masses, then determine the involatile component.
@@ -88,9 +85,8 @@ subroutine totalcondensate(carma, cstate, iz, total_ice, total_liquid, total_rlh
 	! Assume ncore = 1 or 0 always
 	if (icore > 0) then
 	  if ( itype(ievp2elem(icore)) == I_VOLATILE ) then
-	    igascore = igrowgas(ievp2elem(icore))
-	    jgroup   = igelem(ievp2elem(icore))
-	    sto_core = carma%f_dgas_dcond(jgroup, igascore)
+	    igascore   = igrowgas(ievp2elem(icore))
+	    igroupcore = igelem(ievp2elem(icore))
 	  endif
 	endif
         
@@ -102,42 +98,44 @@ subroutine totalcondensate(carma, cstate, iz, total_ice, total_liquid, total_rlh
         ! NOTE: This can be caused by advection in the parent model or sedimentation
         ! in this model.
         if (volatilemass > 0._f) then
-          ! Charge every gas the group depletes; count the latent heat once,
-          ! per mass of key gas.
-          if (is_grp_ice(igroup)) then
-            do jgas = 1, NGAS
-              if (carma%f_dgas_dcond(igroup, jgas) == 0._f) cycle
-              total_ice(jgas) = total_ice(jgas) + volatilemass * carma%f_dgas_dcond(igroup, jgas)
-            end do
-            total_rlheat = total_rlheat + volatilemass * sto_vol &
-                         * (rlhe(iz,igroup) + rlhm(iz,igroup))
-          else
-            do jgas = 1, NGAS
-              if (carma%f_dgas_dcond(igroup, jgas) == 0._f) cycle
-              total_liquid(jgas) = total_liquid(jgas) + volatilemass * carma%f_dgas_dcond(igroup, jgas)
-            end do
-            total_rlheat = total_rlheat + volatilemass * sto_vol * rlhe(iz,igroup)
-          end if
+          ! Charge every gas the group depletes; the latent heat is per mole
+          ! of condensate.
+          do jgas = 1, NGAS
+            if (carma%f_stofact(igroup, jgas) == 0) cycle
+            sto_j = gwtmol_dif(jgas) / gwtmol(igroup) * carma%f_stofact(igroup, jgas)
+
+            if (is_grp_ice(igroup)) then
+              total_ice(jgas) = total_ice(jgas) + volatilemass * sto_j
+            else
+              total_liquid(jgas) = total_liquid(jgas) + volatilemass * sto_j
+            end if
+          end do
+
+          rlh = rlhe(iz,igroup)
+          if (is_grp_ice(igroup)) rlh = rlh + rlhm(iz,igroup)
+          total_rlheat = total_rlheat + volatilemass / gwtmol(igroup) * rlh
         end if
-	if (igascore > 0) then
-	  if (is_grp_ice(jgroup)) then
-            do jgas = 1, NGAS
-              if (carma%f_dgas_dcond(jgroup, jgas) == 0._f) cycle
-              total_ice(jgas) = total_ice(jgas) + coremass * carma%f_dgas_dcond(jgroup, jgas)
-            end do
-            total_rlheat = total_rlheat + coremass * sto_core &
-                         * (rlhe(iz,jgroup) + rlhm(iz,jgroup))
-          else
-            do jgas = 1, NGAS
-              if (carma%f_dgas_dcond(jgroup, jgas) == 0._f) cycle
-              total_liquid(jgas) = total_liquid(jgas) + coremass * carma%f_dgas_dcond(jgroup, jgas)
-            end do
-            total_rlheat = total_rlheat + coremass * sto_core * rlhe(iz,jgroup)
-          end if
-	end if
+
+        ! The same for the mass of a volatile core, charged to the core's group.
+        if (igascore > 0) then
+          do jgas = 1, NGAS
+            if (carma%f_stofact(igroupcore, jgas) == 0) cycle
+            sto_j = gwtmol_dif(jgas) / gwtmol(igroupcore) * carma%f_stofact(igroupcore, jgas)
+
+            if (is_grp_ice(igroupcore)) then
+              total_ice(jgas) = total_ice(jgas) + coremass * sto_j
+            else
+              total_liquid(jgas) = total_liquid(jgas) + coremass * sto_j
+            end if
+          end do
+
+          rlh = rlhe(iz,igroupcore)
+          if (is_grp_ice(igroupcore)) rlh = rlh + rlhm(iz,igroupcore)
+          total_rlheat = total_rlheat + coremass / gwtmol(igroupcore) * rlh
+        end if
       end do
     end if
   end do
-      
+
   return
 end

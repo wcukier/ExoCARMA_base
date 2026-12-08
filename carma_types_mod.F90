@@ -174,8 +174,8 @@ module carma_types_mod
     !   surften_0   Surface tension at 0 K, linearly extrapolated [dyne/cm]
     !   surften_slope Slope of surface tension with temperature,
     !               surften = surften_0 - surften_slope*T [dyne/cm/K]
-    !   lat_heat_e  Latent heat of evaporation [cm^2/s^2]
-    !   desorption  Desorption energy [eV]; -1 = 0.5*lat_heat_e per molecule
+    !   lat_heat_e  Latent heat of evaporation per gram of growth gas [cm^2/s^2]
+    !   desorption  Desorption energy [eV]; required (>= 0) unless the growth gas is water or H2SO4
     !   is_type3    1 for a type III reaction (Helling & Woitke 2006), else 0
     !   vp_offset   Constant term of the vapor pressure fit,
     !               log10(pvap) = vp_offset - vp_tcoeff/T - vp_metcoeff*[Fe/H]
@@ -183,7 +183,6 @@ module carma_types_mod
     !   vp_tcoeff   1/T coefficient of the vapor pressure fit [K]
     !   vp_metcoeff Metallicity coefficient of the vapor pressure fit
     !   vp_logpcoeff log10(P) coefficient of the vapor pressure fit
-    !   stofact     Stoichiometric factor between the key gas and the condensate
     !
     character(len=CARMA_NAME_LEN)               :: f_name
     character(len=CARMA_SHORT_NAME_LEN)         :: f_shortname
@@ -243,7 +242,6 @@ module carma_types_mod
     real(kind=f)                                :: f_vp_tcoeff     ! WC
     real(kind=f)                                :: f_vp_metcoeff   ! WC
     real(kind=f)                                :: f_vp_logpcoeff  ! WC
-    integer                                     :: f_stofact       ! WC
   end type carmagroup_type
   
   
@@ -422,10 +420,8 @@ module carma_types_mod
     !   ibbnd_gc    Bottom boundary condition flag for gases              {init}
     !   mucos       Cosine of the contact angle for heterogeneous nucleation,
     !               (seed element, target element)                        {CARMA_AddNucleation}
-    !   nu_dep      Stoichiometric coefficient of a gas in a group's condensation
-    !               reaction                                              {CARMA_AddGasDepletion}
-    !   dgas_dcond  Mass of gas consumed per mass of condensate formed [g/g]; nonzero
-    !               exactly for the gases a group depletes                {CARMA_InitializeGrowth}
+    !   stofact     Moles of each gas consumed per mole of a group's condensate,
+    !               key gas included                                      {CARMA_AddGasDepletion}
     !   xref        Reference mass mixing ratio of each secondary reactant in the
     !               condensate's vapor-pressure fit [g/g]                 {CARMA_AddGasDepletion}
     !   nnucelem    Number of elements that nucleate into an element      {CARMA_InitializeGrowth}
@@ -490,8 +486,7 @@ module carma_types_mod
     integer                                       :: f_ibbnd_gc
     integer, allocatable, dimension(:,:)          :: f_inucgas      ! (NELEM, NELEM)
     real(kind=f), allocatable, dimension(:,:)     :: f_mucos        ! (NELEM,NELEM)
-    integer, allocatable, dimension(:,:)          :: f_nu_dep       ! (NGROUP,NGAS)
-    real(kind=f), allocatable, dimension(:,:)     :: f_dgas_dcond   ! (NGROUP,NGAS)
+    integer, allocatable, dimension(:,:)          :: f_stofact      ! (NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:)     :: f_xref         ! (NGROUP,NGAS)
     integer, allocatable, dimension(:)            :: f_igrowgas     ! NELEM
     integer, allocatable, dimension(:)            :: f_nnuc2elem    ! NELEM
@@ -891,7 +886,8 @@ module carma_types_mod
     !  pl        Atmospheric pressure at layer edge [dyne/cm^2]           {initatm}
     !  rmu       Air viscosity at layer mid-pt [g/cm/s]                   {initatm}
     !  thcond    Thermal conductivity of dry air [erg/cm/sec/deg_K]       {initatm}
-    !  thcondnc  Adjusted thermal conductivity of dry air [erg/cm/sec/deg_K] {initatm}
+    !  thcondnc  Adjusted thermal conductivity of dry air for each group and
+    !            condensing gas [erg/cm/sec/deg_K]                      {setupgkern}
     !  told      Temperature at beginning of time-step
     !  relhum    Hacked in relative humidity from hostmodel
     !  wtpct     Sulfate weight percent
@@ -914,7 +910,7 @@ module carma_types_mod
     real(kind=f), allocatable, dimension(:)     :: f_pl         ! (NZP1)
     real(kind=f), allocatable, dimension(:)     :: f_rmu        ! (NZ)
     real(kind=f), allocatable, dimension(:)     :: f_thcond     ! (NZ)
-    real(kind=f), allocatable, dimension(:,:,:) :: f_thcondnc   ! (NZ,NBIN,NGROUP)
+    real(kind=f), allocatable, dimension(:,:,:,:) :: f_thcondnc ! (NZ,NBIN,NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:)     :: f_told       ! (NZ)
     real(kind=f), allocatable, dimension(:)     :: f_relhum     ! (NZ)
     real(kind=f), allocatable, dimension(:)     :: f_wtpct      ! (NZ)
@@ -939,8 +935,8 @@ module carma_types_mod
     ! implemented as F90 and values as passed as parameters between subroutines.
     !
     !   diffus    Diffusivity of gas in air [cm^2/s]                  {setupgrow}
-    !   rlhe      Latent heat of evaporation for group [cm^2/s^2]     {setupgrow}
-    !   rlhm      Latent heat of ice melting for group [cm^2/s^2]     {setupgrow}
+    !   rlhe      Latent heat of evaporation per mole of condensate [erg/mol] {setupgrow}
+    !   rlhm      Latent heat of ice melting per mole of condensate [erg/mol] {setupgrow}
     !   pvapl     Saturation vapor pressure over water [dyne/cm^2]    {vaporp}   
     !   pvapi     Saturation vapor pressure over ice [dyne/cm^2]      {vaporp}   
     !   surfctwa  Surface tension of water-air interface              {setupgkern}
@@ -950,13 +946,11 @@ module carma_types_mod
     !   akelvini  Curvature term for ice                              {setupgkern}
     !   surfacetens Surface tension of the condensate [dyne/cm]       {setupgkern}
     !   desorption Desorption energy of the condensate [eV]           {setupgkern}
-    !   ft        Ventilation factor                                  {setupgkern}
-    !   gro       Growth kernel [UNITS?]                              {setupgkern}
-    !   gro1      Growth kernel conduction term [UNITS?]              {setupgkern}
-    !   grok      Growth kernel with each secondary gas as the key     {setupgkern}
-    !   gro1k     Growth kernel conduction term with each secondary gas as the key {setupgkern}
+    !   ft        Ventilation factor, per key gas                     {setupgkern}
+    !   gro       Growth kernel, per key gas [UNITS?]                 {setupgkern}
+    !   gro1      Growth kernel conduction term, per key gas [UNITS?] {setupgkern}
     !   ikey      Active key reactant of each condensate               {microfast_implicit}
-    !   gro2      Growth kernel radiation term [UNITS?]               {setupgkern}
+    !   gro2      Growth kernel radiation term, per key gas [UNITS?]  {setupgkern}
     !   supsatl   Supersaturation of vapor w.r.t. liquid water [dimless]
     !   supsati   Supersaturation of vapor w.r.t. ice [dimless]                  
     !   supsatlold Supersaturation (liquid) before time-step    {prestep}
@@ -980,13 +974,11 @@ module carma_types_mod
     real(kind=f), allocatable, dimension(:,:)    :: f_akelvini   ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_surfacetens   ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:)    :: f_desorption   ! (NGROUP)
-    real(kind=f), allocatable, dimension(:,:,:)  :: f_ft         ! (NZ,NBIN,NGROUP)
-    real(kind=f), allocatable, dimension(:,:,:)  :: f_gro        ! (NZ,NBIN,NGROUP)
-    real(kind=f), allocatable, dimension(:,:,:)  :: f_gro1       ! (NZ,NBIN,NGROUP)
-    real(kind=f), allocatable, dimension(:,:,:,:) :: f_grok      ! (NZ,NBIN,NGROUP,NGAS)
-    real(kind=f), allocatable, dimension(:,:,:,:) :: f_gro1k     ! (NZ,NBIN,NGROUP,NGAS)
+    real(kind=f), allocatable, dimension(:,:,:,:) :: f_ft        ! (NZ,NBIN,NGROUP,NGAS)
+    real(kind=f), allocatable, dimension(:,:,:,:) :: f_gro       ! (NZ,NBIN,NGROUP,NGAS)
+    real(kind=f), allocatable, dimension(:,:,:,:) :: f_gro1      ! (NZ,NBIN,NGROUP,NGAS)
     integer, allocatable, dimension(:,:)          :: f_ikey      ! (NZ,NGROUP)
-    real(kind=f), allocatable, dimension(:,:)    :: f_gro2       ! (NZ,NGROUP)
+    real(kind=f), allocatable, dimension(:,:,:)  :: f_gro2       ! (NZ,NGROUP,NGAS)
     real(kind=f), allocatable, dimension(:,:)    :: f_supsatl    ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_supsati    ! (NZ,NGROUP)
     real(kind=f), allocatable, dimension(:,:)    :: f_supsatlold ! (NZ,NGROUP)

@@ -45,6 +45,7 @@ subroutine setupgrow(carma, cstate, rc)
   integer                        :: k        !! z index
   integer                        :: i, igas, igroup
   real(kind=f)                   :: rhoa_cgs, aden, wtpctf, wtmol_dif, coldia
+  real(kind=f)                   :: gas_per_mol  ! g growth gas per mole of condensate
   ! Define formats
   1 format(a,':  ',12i6)
   2 format(a,':  ',i6)
@@ -80,12 +81,13 @@ subroutine setupgrow(carma, cstate, rc)
       else ! WC
         coldia    = carma%f_gas(igas)%f_coldia
         wtmol_dif = carma%f_gas(igas)%f_wtmol_dif
+        ! TODO: decide whether growth needs a 1/nu_key factor (legacy ExoCARMA used 0.5 for Mg2SiO4, Al2O3, Na2S)
         diffus(k,igas) = 5._f / (16._f * AVG * coldia**2_f * rhoa_cgs * COLINT) * &
           sqrt(RGAS * t(k) * wtmol_air(k) * (wtmol_dif + wtmol_air(k)) / (2._f * PI * wtmol_dif))
       end if
     end do
 
-    ! Latent heats are per condensate (group); units are [cm^2/s^2].
+    ! Latent heats of each condensate (group), per mole of condensate [erg/mol].
     do igroup = 1, NGROUP
       igas = igrowgas(ienconc(igroup))
       if (igas .eq. 0) then
@@ -137,6 +139,11 @@ subroutine setupgrow(carma, cstate, rc)
         endif
         rlhm(k,igroup) = rlhe(k, igroup)
       end if
+
+      ! The values above are per gram of the growth gas.
+      gas_per_mol = gwtmol_dif(igas) * carma%f_stofact(igroup, igas)
+      rlhe(k,igroup) = rlhe(k,igroup) * gas_per_mol
+      rlhm(k,igroup) = rlhm(k,igroup) * gas_per_mol
 
       ! ! Properties for S8
       ! if (igass8 .ne. 0) then

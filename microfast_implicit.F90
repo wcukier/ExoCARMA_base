@@ -56,36 +56,38 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   real(kind=f)              :: rlheat0
   real(kind=f)              :: partheat0
 
-  integer                   :: iact(NGAS)            ! gases solved for
-  integer                   :: nact
+  integer                   :: iactive(NGAS)         ! gases solved for
+  integer                   :: nactive
   integer                   :: igas
-  integer                   :: i, j, k, iter, ibt, ipiv
+  integer                   :: i, j, k, iter, ibacktrack, ipiv
   integer                   :: npass                 ! microfast passes spent on this substep
-  integer                   :: method                ! 0 = Newton, 1 = bracketed fallback, 2 = bracketed, at a switch point
+  integer                   :: method                ! 0 = Newton, 1 = bracketed fallback,
+                                                     ! 2 = bracketed, at a switch point
   logical                   :: at_switch             ! the bracketed solve stopped on a jump in the residual
   integer                   :: rc_pass
   logical                   :: converged
   logical                   :: accepted
-  real(kind=f)              :: y(NGAS)               ! ln of the trial gas
-  real(kind=f)              :: fres(NGAS)            ! residual (g_new - g*) / gc0
-  real(kind=f)              :: ytry(NGAS)
-  real(kind=f)              :: ftry(NGAS)
-  real(kind=f)              :: ybest(NGAS)
-  real(kind=f)              :: phibest
-  real(kind=f)              :: gnew(NGAS)
+  real(kind=f)              :: log_gas(NGAS)         ! ln of the trial gas
+  real(kind=f)              :: res(NGAS)             ! residual (g_new - g*) / gc0
+  real(kind=f)              :: log_gas_try(NGAS)
+  real(kind=f)              :: res_try(NGAS)
+  real(kind=f)              :: log_gas_best(NGAS)
+  real(kind=f)              :: res_sq_best
+  real(kind=f)              :: gc_out(NGAS)
   real(kind=f)              :: jac(NGAS,NGAS)
-  real(kind=f)              :: dlng(NGAS)
-  real(kind=f)              :: phi, phitry, lambda, dmax, piv, tmp
-  real(kind=f)              :: dt_dummy
+  real(kind=f)              :: d_log_gas(NGAS)
+  real(kind=f)              :: res_sq, res_sq_try, lambda, d_log_gas_max, piv, tmp
+  real(kind=f)              :: dt_explicit
   real(kind=f)              :: gstar(NGAS)
   integer                   :: isolve                ! Newton solves this substep (a key swap forces a second)
-  integer                   :: iexp                  ! passes over the active set (a gas left out may join)
+  integer                   :: iexpand               ! passes over the active set (a gas left out may join)
   logical                   :: added
   logical                   :: swapped
   real(kind=f), parameter   :: KEY_HYST = 0.1_f      ! a reactant takes over as key only once its supply is
                                                      ! this fraction below the current key's
   integer, parameter        :: MAXSWEEP = 10         ! sweeps over the solved gases in the bracketed fallback
-  integer, parameter        :: MAXBRK   = 60         ! bracket-shrinking steps per gas in the bracketed fallback
+  integer, parameter        :: MAXBRK   = 60         ! bracket-shrinking steps per gas in the bracketed
+                                                     ! fallback
   integer, parameter        :: NILLIN   = 10         ! Illinois steps before the bracketed fallback bisects
   integer, parameter        :: MAXEXPND = 40         ! doublings when searching upward for a bracket
   real(kind=f), parameter   :: LO_FRAC  = 1.e-30_f   ! lower bracket end, as a fraction of the starting gas
@@ -104,37 +106,42 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   call select_keys(gc0, swapped)
 
   if (.not. do_implicit_gas) then
-    call microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_suggest, gc0, 2)
+    call microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_suggest, gc0, I_GASCHECK_CLAMP)
     return
   end if
 
   ! Explicit pass: rates at the start-of-substep gas.  Kept if no gas moves far.
-  rc_pass  = RC_OK
-  dt_dummy = dt_suggest
-  call microfast(carma, cstate, iz, rc_pass, maxrate, dtime_in, nretries_in, dt_dummy, gc0, 1)
+  rc_pass     = RC_OK
+  dt_explicit = dt_suggest
+  call microfast(carma, cstate, iz, rc_pass, maxrate, dtime_in, nretries_in, dt_explicit, gc0, I_GASCHECK_RETRY)
+
   if (rc_pass < RC_OK) then
     rc = rc_pass
     return
   end if
+
   npass = 1
 
-  gnew(:) = gc(iz,:)
+  gc_out(:) = gc(iz,:)
+
   if (rc_pass == RC_OK) then
-    if (all(abs(gnew(:) - gc0(:)) <= implicit_trigger * gc0(:))) then
-      dt_suggest = dt_dummy
+    if (all(abs(gc_out(:) - gc0(:)) <= implicit_trigger * gc0(:))) then
+      dt_suggest = dt_explicit
       return
     end if
   end if
 
   ! Gases the explicit pass moved appreciably are solved for; the others keep the
   ! start-of-substep value for their rates.
-  nact = 0
+  nactive = 0
+
   do igas = 1, NGAS
     if (gc0(igas) <= 0._f) cycle
-    if ((gnew(igas) < 0._f) .or. &
-        (abs(gnew(igas) - gc0(igas)) > ACT_FRAC * implicit_trigger * gc0(igas))) then
-      nact = nact + 1
-      iact(nact) = igas
+
+    if ((gc_out(igas) < 0._f) .or. &
+        (abs(gc_out(igas) - gc0(igas)) > ACT_FRAC * implicit_trigger * gc0(igas))) then
+      nactive = nactive + 1
+      iactive(nactive) = igas
     end if
   end do
 
@@ -143,149 +150,180 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
   ! reactant, the solve is repeated once with the new keys.  A gas outside the
   ! solve that the converged state moves appreciably joins it, and the solve is
   ! repeated from the converged gas.
-  do i = 1, nact
-    y(i) = log(gc0(iact(i)))
+  do i = 1, nactive
+    log_gas(i) = log(gc0(iactive(i)))
   end do
 
-  do iexp = 1, NGAS
-  do isolve = 1, 2
-  if ((isolve == 1) .and. (iexp == 1)) then
-    do i = 1, nact
-      fres(i) = (gnew(iact(i)) - gc0(iact(i))) / gc0(iact(i))
-    end do
-  else
-    call residual(y, fres, rc_pass)
-    if (rc_pass < RC_OK) then
-      rc = rc_pass
-      return
-    end if
-    gnew(:) = gc(iz,:)
-  end if
-
-  phi       = sum(fres(1:nact)**2)
-  ybest(:)  = y(:)
-  phibest   = phi
-  converged = is_converged(y, gnew)
-
-  iter = 0
-  do while ((.not. converged) .and. (iter < implicit_maxit))
-    iter = iter + 1
-
-    ! Finite-difference Jacobian of the residual with respect to ln(g*).
-    do j = 1, nact
-      ytry(1:nact) = y(1:nact)
-      ytry(j)      = y(j) + FD_STEP
-      call residual(ytry, ftry, rc_pass)
-      if (rc_pass < RC_OK) then
-        rc = rc_pass
-        return
-      end if
-      jac(1:nact, j) = (ftry(1:nact) - fres(1:nact)) / FD_STEP
-    end do
-
-    ! Solve jac * dy = -fres by Gaussian elimination with partial pivoting.
-    dlng(1:nact) = -fres(1:nact)
-    do k = 1, nact
-      ipiv = k
-      do i = k+1, nact
-        if (abs(jac(i,k)) > abs(jac(ipiv,k))) ipiv = i
-      end do
-      if (jac(ipiv,k) == 0._f) exit
-      if (ipiv /= k) then
-        do j = 1, nact
-          tmp = jac(k,j); jac(k,j) = jac(ipiv,j); jac(ipiv,j) = tmp
+  do iexpand = 1, NGAS
+    do isolve = 1, 2
+      if ((isolve == 1) .and. (iexpand == 1)) then
+        do i = 1, nactive
+          res(i) = (gc_out(iactive(i)) - gc0(iactive(i))) / gc0(iactive(i))
         end do
-        tmp = dlng(k); dlng(k) = dlng(ipiv); dlng(ipiv) = tmp
+      else
+        call residual(log_gas, res, rc_pass)
+
+        if (rc_pass < RC_OK) then
+          rc = rc_pass
+          return
+        end if
+
+        gc_out(:) = gc(iz,:)
       end if
-      do i = k+1, nact
-        piv = jac(i,k) / jac(k,k)
-        jac(i,k:nact) = jac(i,k:nact) - piv * jac(k,k:nact)
-        dlng(i) = dlng(i) - piv * dlng(k)
+
+      res_sq          = sum(res(1:nactive)**2)
+      log_gas_best(:) = log_gas(:)
+      res_sq_best     = res_sq
+      converged       = is_converged(log_gas, gc_out)
+
+      iter = 0
+
+      do while ((.not. converged) .and. (iter < implicit_maxit))
+        iter = iter + 1
+
+        ! Finite-difference Jacobian of the residual with respect to ln(g*).
+        do j = 1, nactive
+          log_gas_try(1:nactive) = log_gas(1:nactive)
+          log_gas_try(j)         = log_gas(j) + FD_STEP
+          call residual(log_gas_try, res_try, rc_pass)
+
+          if (rc_pass < RC_OK) then
+            rc = rc_pass
+            return
+          end if
+
+          jac(1:nactive, j) = (res_try(1:nactive) - res(1:nactive)) / FD_STEP
+        end do
+
+        ! Solve jac * d_log_gas = -res by Gaussian elimination with partial pivoting.
+        d_log_gas(1:nactive) = -res(1:nactive)
+
+        do k = 1, nactive
+          ipiv = k
+
+          do i = k+1, nactive
+            if (abs(jac(i,k)) > abs(jac(ipiv,k))) ipiv = i
+          end do
+
+          if (jac(ipiv,k) == 0._f) exit
+
+          if (ipiv /= k) then
+            do j = 1, nactive
+              tmp         = jac(k,j)
+              jac(k,j)    = jac(ipiv,j)
+              jac(ipiv,j) = tmp
+            end do
+
+            tmp             = d_log_gas(k)
+            d_log_gas(k)    = d_log_gas(ipiv)
+            d_log_gas(ipiv) = tmp
+          end if
+
+          do i = k+1, nactive
+            piv = jac(i,k) / jac(k,k)
+            jac(i,k:nactive) = jac(i,k:nactive) - piv * jac(k,k:nactive)
+            d_log_gas(i) = d_log_gas(i) - piv * d_log_gas(k)
+          end do
+        end do
+
+        if (any(jac(1:nactive,1:nactive) /= jac(1:nactive,1:nactive))) exit
+
+        do k = nactive, 1, -1
+          if (jac(k,k) == 0._f) exit
+          d_log_gas(k) = (d_log_gas(k) - sum(jac(k,k+1:nactive) * d_log_gas(k+1:nactive))) / jac(k,k)
+        end do
+
+        if (k > 0) exit
+
+        ! Bound the step in ln(g), then backtrack until the residual norm drops.
+        d_log_gas_max = maxval(abs(d_log_gas(1:nactive)))
+        if (d_log_gas_max > MAX_DLN) d_log_gas(1:nactive) = d_log_gas(1:nactive) * (MAX_DLN / d_log_gas_max)
+
+        lambda   = 1._f
+        accepted = .false.
+
+        do ibacktrack = 0, MAXBT
+          log_gas_try(1:nactive) = log_gas(1:nactive) + lambda * d_log_gas(1:nactive)
+          call residual(log_gas_try, res_try, rc_pass)
+
+          if (rc_pass < RC_OK) then
+            rc = rc_pass
+            return
+          end if
+
+          res_sq_try = sum(res_try(1:nactive)**2)
+
+          if (res_sq_try < (1._f - 1.e-4_f * lambda) * res_sq) then
+            accepted = .true.
+            exit
+          end if
+
+          lambda = 0.5_f * lambda
+        end do
+
+        if (.not. accepted) exit
+
+        log_gas(1:nactive) = log_gas_try(1:nactive)
+        res(1:nactive)     = res_try(1:nactive)
+        res_sq             = res_sq_try
+        gc_out(:)          = gc(iz,:)
+
+        if (res_sq < res_sq_best) then
+          log_gas_best(1:nactive) = log_gas(1:nactive)
+          res_sq_best             = res_sq
+        end if
+
+        converged = is_converged(log_gas, gc_out)
       end do
-    end do
-    if (any(jac(1:nact,1:nact) /= jac(1:nact,1:nact))) exit
 
-    do k = nact, 1, -1
-      if (jac(k,k) == 0._f) exit
-      dlng(k) = (dlng(k) - sum(jac(k,k+1:nact) * dlng(k+1:nact))) / jac(k,k)
-    end do
-    if (k > 0) exit
+      ! Newton needs a residual smooth enough for its slope to point at the root;
+      ! near an exhausted reservoir it is not (nucleation switching on and off,
+      ! bins evaporating away), and the line search stalls.  The bracketed solve
+      ! needs only the sign change of the residual.
+      method = 0
 
-    ! Bound the step in ln(g), then backtrack until the residual norm drops.
-    dmax = maxval(abs(dlng(1:nact)))
-    if (dmax > MAX_DLN) dlng(1:nact) = dlng(1:nact) * (MAX_DLN / dmax)
-
-    lambda   = 1._f
-    accepted = .false.
-    do ibt = 0, MAXBT
-      ytry(1:nact) = y(1:nact) + lambda * dlng(1:nact)
-      call residual(ytry, ftry, rc_pass)
-      if (rc_pass < RC_OK) then
-        rc = rc_pass
-        return
+      if (.not. converged) then
+        call bracket_solve(converged, at_switch)
+        if (rc < RC_OK) return
+        if (converged) method = merge(2, 1, at_switch)
       end if
-      phitry = sum(ftry(1:nact)**2)
-      if (phitry < (1._f - 1.e-4_f * lambda) * phi) then
-        accepted = .true.
-        exit
+
+      if (.not. (converged .and. isolve == 1)) exit
+
+      gstar(:) = gc0(:)
+
+      do i = 1, nactive
+        gstar(iactive(i)) = exp(log_gas(i))
+      end do
+
+      call select_keys(gstar, swapped)
+      if (.not. swapped) exit
+    end do   ! isolve
+
+    if (.not. converged) exit
+
+    added = .false.
+
+    do igas = 1, NGAS
+      if (gc0(igas) <= 0._f) cycle
+      if (any(iactive(1:nactive) == igas)) cycle
+
+      if ((gc_out(igas) < 0._f) .or. &
+          (abs(gc_out(igas) - gc0(igas)) > ACT_FRAC * implicit_trigger * gc0(igas))) then
+        nactive          = nactive + 1
+        iactive(nactive) = igas
+        log_gas(nactive) = log(gc0(igas))
+        added            = .true.
       end if
-      lambda = 0.5_f * lambda
     end do
-    if (.not. accepted) exit
 
-    y(1:nact)    = ytry(1:nact)
-    fres(1:nact) = ftry(1:nact)
-    phi          = phitry
-    gnew(:)      = gc(iz,:)
-    if (phi < phibest) then
-      ybest(1:nact) = y(1:nact)
-      phibest       = phi
-    end if
-    converged = is_converged(y, gnew)
-  end do
-
-  ! Newton needs a residual smooth enough for its slope to point at the root;
-  ! near an exhausted reservoir it is not (nucleation switching on and off,
-  ! bins evaporating away), and the line search stalls.  The bracketed solve
-  ! needs only the sign change of the residual.
-  method = 0
-  if (.not. converged) then
-    call bracket_solve(converged, at_switch)
-    if (rc < RC_OK) return
-    if (converged) method = merge(2, 1, at_switch)
-  end if
-
-  if (.not. (converged .and. isolve == 1)) exit
-
-  gstar(:) = gc0(:)
-  do i = 1, nact
-    gstar(iact(i)) = exp(y(i))
-  end do
-  call select_keys(gstar, swapped)
-  if (.not. swapped) exit
-  end do
-
-  if (.not. converged) exit
-
-  added = .false.
-  do igas = 1, NGAS
-    if (gc0(igas) <= 0._f) cycle
-    if (any(iact(1:nact) == igas)) cycle
-    if ((gnew(igas) < 0._f) .or. &
-        (abs(gnew(igas) - gc0(igas)) > ACT_FRAC * implicit_trigger * gc0(igas))) then
-      nact       = nact + 1
-      iact(nact) = igas
-      y(nact)    = log(gc0(igas))
-      added      = .true.
-    end if
-  end do
-  if (.not. added) exit
-  end do
+    if (.not. added) exit
+  end do   ! iexpand
 
   ! Diagnostic: layer, number of solved gases, Newton iterations, passes,
   ! converged flag, best residual, method and the solved gases.
-  if (do_printdiag) write(lundiag,'(a,i4,2i3,i5,i2,es13.4e3,i2,*(i3))') 'I', iz, nact, iter, npass, &
-    merge(1, 0, converged), phibest, method, (iact(i), i = 1, nact)
+  if (do_printdiag) write(lundiag,'(a,i4,2i3,i5,i2,es13.4e3,i2,*(i3))') 'I', iz, nactive, iter, npass, &
+    merge(1, 0, converged), res_sq_best, method, (iactive(i), i = 1, nactive)
 
   ! Not converged: ask for a shorter substep while retries remain; on the last
   ! one, accept the best iterate (still mass conserving).
@@ -296,15 +334,18 @@ subroutine microfast_implicit(carma, cstate, iz, rc, maxrate, dtime_in, nretries
       rc = RC_WARNING_RETRY
       return
     end if
-    y(1:nact) = ybest(1:nact)
+
+    log_gas(1:nactive) = log_gas_best(1:nactive)
   end if
 
   ! Final pass at g*, with the usual positivity and threshold checks.
   call restore()
-  do i = 1, nact
-    gc(iz,iact(i)) = exp(y(i))
+
+  do i = 1, nactive
+    gc(iz,iactive(i)) = exp(log_gas(i))
   end do
-  call microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_suggest, gc0, 2)
+
+  call microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_suggest, gc0, I_GASCHECK_CLAMP)
 
   return
 
@@ -321,135 +362,158 @@ contains
   subroutine bracket_solve(ok, jumped_any)
     logical, intent(out) :: ok
     logical, intent(out) :: jumped_any
-    integer              :: isweep, jj, ib, ibr, iside
-    real(kind=f)         :: ulo, uhi, uc, flo, fhi, fc, gs
-    real(kind=f)         :: flo0, fhi0
-    real(kind=f)         :: ytmp(NGAS), ftmp(NGAS)
+    integer              :: isweep, k, idouble, ishrink, last_moved
+    real(kind=f)         :: log_lo, log_hi, log_mid, res_lo, res_hi, res_mid, gc_mid
+    real(kind=f)         :: res_lo_true, res_hi_true
+    real(kind=f)         :: log_tmp(NGAS), res_tmp(NGAS)
     logical              :: gas_ok
     logical              :: jumped(NGAS)
 
     ok = .false.
     jumped_any = .false.
+
     do isweep = 1, MAXSWEEP
       jumped(:) = .false.
-      do jj = 1, nact
-        ytmp(1:nact) = y(1:nact)
-        call residual(ytmp, ftmp, rc_pass)
+
+      do k = 1, nactive
+        log_tmp(1:nactive) = log_gas(1:nactive)
+        call residual(log_tmp, res_tmp, rc_pass)
+
         if (rc_pass < RC_OK) then
           rc = rc_pass
           return
         end if
-        if (ftmp(jj) == 0._f) cycle
 
-        ! Bracket the root of this gas's residual: ulo has f > 0, uhi has f < 0.
-        if (ftmp(jj) < 0._f) then
-          uhi = ytmp(jj)
-          fhi = ftmp(jj)
-          ulo = log(LO_FRAC * gc0(iact(jj)))
-          ytmp(jj) = ulo
-          call residual(ytmp, ftmp, rc_pass)
+        if (res_tmp(k) == 0._f) cycle
+
+        ! Bracket the root of this gas's residual: positive at log_lo, negative
+        ! at log_hi.
+        if (res_tmp(k) < 0._f) then
+          log_hi = log_tmp(k)
+          res_hi = res_tmp(k)
+          log_lo = log(LO_FRAC * gc0(iactive(k)))
+          log_tmp(k) = log_lo
+          call residual(log_tmp, res_tmp, rc_pass)
+
           if (rc_pass < RC_OK) then
             rc = rc_pass
             return
           end if
-          flo = ftmp(jj)
-          if (flo <= 0._f) return
+
+          res_lo = res_tmp(k)
+          if (res_lo <= 0._f) return
         else
-          ulo = ytmp(jj)
-          flo = ftmp(jj)
-          uhi = ulo
-          fhi = flo
-          do ib = 1, MAXEXPND
-            uhi = uhi + log(2._f)
-            ytmp(jj) = uhi
-            call residual(ytmp, ftmp, rc_pass)
+          log_lo = log_tmp(k)
+          res_lo = res_tmp(k)
+          log_hi = log_lo
+          res_hi = res_lo
+
+          do idouble = 1, MAXEXPND
+            log_hi = log_hi + log(2._f)
+            log_tmp(k) = log_hi
+            call residual(log_tmp, res_tmp, rc_pass)
+
             if (rc_pass < RC_OK) then
               rc = rc_pass
               return
             end if
-            fhi = ftmp(jj)
-            if (fhi < 0._f) exit
-            ulo = uhi
-            flo = fhi
+
+            res_hi = res_tmp(k)
+            if (res_hi < 0._f) exit
+            log_lo = log_hi
+            res_lo = res_hi
           end do
-          if (fhi >= 0._f) return
+
+          if (res_hi >= 0._f) return
         end if
 
-        flo0 = flo
-        fhi0 = fhi
+        res_lo_true = res_lo
+        res_hi_true = res_hi
 
         ! Illinois iteration (regula falsi, halving the retained end's residual
         ! whenever the same end is kept twice), then bisection, which halves
         ! the bracket every step even across a jump.
-        iside  = 0
-        gas_ok = .false.
-        do ibr = 1, MAXBRK
-          if (abs(uhi - ulo) <= implicit_rtol) then
+        last_moved = 0
+        gas_ok     = .false.
+
+        do ishrink = 1, MAXBRK
+          if (abs(log_hi - log_lo) <= implicit_rtol) then
             ! Closed on a jump: take the lower end, whose residual is positive,
             ! so the end-of-step gas exceeds the trial gas and stays positive.
-            if (do_printdiag) write(lundiag,'(a,i4,i3,4es13.4e3)') 'J', iz, iact(jj), exp(ulo), exp(uhi), flo0, fhi0
-            uc = ulo
+            if (do_printdiag) write(lundiag,'(a,i4,i3,4es13.4e3)') 'J', iz, iactive(k), &
+              exp(log_lo), exp(log_hi), res_lo_true, res_hi_true
+            log_mid    = log_lo
             gas_ok     = .true.
-            jumped(jj) = .true.
+            jumped(k)  = .true.
             jumped_any = .true.
             exit
           end if
 
-          if (ibr <= NILLIN) then
-            uc = (ulo * fhi - uhi * flo) / (fhi - flo)
+          if (ishrink <= NILLIN) then
+            log_mid = (log_lo * res_hi - log_hi * res_lo) / (res_hi - res_lo)
           else
-            uc = 0.5_f * (ulo + uhi)
+            log_mid = 0.5_f * (log_lo + log_hi)
           end if
-          ytmp(jj) = uc
-          call residual(ytmp, ftmp, rc_pass)
+
+          log_tmp(k) = log_mid
+          call residual(log_tmp, res_tmp, rc_pass)
+
           if (rc_pass < RC_OK) then
             rc = rc_pass
             return
           end if
-          fc = ftmp(jj)
-          gs = exp(uc)
-          if (abs(fc) * gc0(iact(jj)) <= implicit_rtol * gs + ATOL_FRAC * gc0(iact(jj))) then
+
+          res_mid = res_tmp(k)
+          gc_mid  = exp(log_mid)
+
+          if (abs(res_mid) * gc0(iactive(k)) <= implicit_rtol * gc_mid + ATOL_FRAC * gc0(iactive(k))) then
             gas_ok = .true.
             exit
           end if
 
-          ! flo0 and fhi0 keep the true residuals at the bracket ends; flo and
-          ! fhi carry the Illinois down-weighting.
-          if (fc > 0._f) then
-            ulo  = uc
-            flo  = fc
-            flo0 = fc
-            if (iside == 1) fhi = 0.5_f * fhi
-            iside = 1
+          ! res_lo_true and res_hi_true keep the true residuals at the bracket
+          ! ends; res_lo and res_hi carry the Illinois down-weighting.
+          if (res_mid > 0._f) then
+            log_lo      = log_mid
+            res_lo      = res_mid
+            res_lo_true = res_mid
+            if (last_moved == 1) res_hi = 0.5_f * res_hi
+            last_moved = 1
           else
-            uhi  = uc
-            fhi  = fc
-            fhi0 = fc
-            if (iside == -1) flo = 0.5_f * flo
-            iside = -1
+            log_hi      = log_mid
+            res_hi      = res_mid
+            res_hi_true = res_mid
+            if (last_moved == -1) res_lo = 0.5_f * res_lo
+            last_moved = -1
           end if
         end do
+
         if (.not. gas_ok) return
-        y(jj) = uc
+        log_gas(k) = log_mid
       end do
 
       ! Joint check at the updated gases.
-      call residual(y, fres, rc_pass)
+      call residual(log_gas, res, rc_pass)
+
       if (rc_pass < RC_OK) then
         rc = rc_pass
         return
       end if
-      gnew(:) = gc(iz,:)
-      phi = sum(fres(1:nact)**2)
-      if (phi < phibest) then
-        ybest(1:nact) = y(1:nact)
-        phibest       = phi
+
+      gc_out(:) = gc(iz,:)
+      res_sq = sum(res(1:nactive)**2)
+
+      if (res_sq < res_sq_best) then
+        log_gas_best(1:nactive) = log_gas(1:nactive)
+        res_sq_best             = res_sq
       end if
-      if (converged_or_switched(y, gnew, jumped)) then
+
+      if (converged_or_switched(log_gas, gc_out, jumped)) then
         ok = .true.
         return
       end if
-      if (nact == 1) return
+
+      if (nactive == 1) return
     end do
   end subroutine bracket_solve
 
@@ -457,23 +521,25 @@ contains
   !! as converged while its end-of-substep gas is not below its trial gas: the
   !! other gases may have moved since its bracket closed, and a negative
   !! residual there would drive it below zero.
-  logical function converged_or_switched(yt, gn, jmp)
-    real(kind=f), intent(in) :: yt(NGAS)
-    real(kind=f), intent(in) :: gn(NGAS)
-    logical, intent(in)      :: jmp(NGAS)
-    integer                  :: ii
-    real(kind=f)             :: gsw, tol
+  logical function converged_or_switched(log_gas_in, gc_out_in, jumped_in)
+    real(kind=f), intent(in) :: log_gas_in(NGAS)
+    real(kind=f), intent(in) :: gc_out_in(NGAS)
+    logical, intent(in)      :: jumped_in(NGAS)
+    integer                  :: k
+    real(kind=f)             :: gc_trial, tol
 
     converged_or_switched = .true.
-    do ii = 1, nact
-      gsw = exp(yt(ii))
-      tol = implicit_rtol * gsw + ATOL_FRAC * gc0(iact(ii))
-      if (jmp(ii)) then
-        if (gn(iact(ii)) < gsw - tol) then
+
+    do k = 1, nactive
+      gc_trial = exp(log_gas_in(k))
+      tol      = implicit_rtol * gc_trial + ATOL_FRAC * gc0(iactive(k))
+
+      if (jumped_in(k)) then
+        if (gc_out_in(iactive(k)) < gc_trial - tol) then
           converged_or_switched = .false.
           return
         end if
-      else if (abs(gn(iact(ii)) - gsw) > tol) then
+      else if (abs(gc_out_in(iactive(k)) - gc_trial) > tol) then
         converged_or_switched = .false.
         return
       end if
@@ -484,44 +550,48 @@ contains
   !! impingement supply per formula unit, n_j v_th,j / nu_j (proportional to
   !! gc_j / M_j**1.5 / nu_j at a common temperature), switching only when the
   !! newcomer undercuts the current key by KEY_HYST.
-  subroutine select_keys(gk, changed)
-    real(kind=f), intent(in) :: gk(NGAS)
+  subroutine select_keys(gc_eval, changed)
+    real(kind=f), intent(in) :: gc_eval(NGAS)
     logical, intent(out)     :: changed
-    integer                  :: ig, jg, ifit, icur, ibest
-    real(kind=f)             :: scur, sbest, sj
+    integer                  :: ig, jg, igrow, ikey_cur, ikey_best
+    real(kind=f)             :: supply_cur, supply_best, supply_j
 
     changed = .false.
+
     do ig = 1, NGROUP
-      ifit = igrowgas(ienconc(ig))
-      if (ifit == 0) cycle
-      if (count(carma%f_dgas_dcond(ig, :) /= 0._f) < 2) cycle
-      icur  = ikey(iz,ig)
-      scur  = supply(ig, icur, gk)
-      ibest = icur
-      sbest = scur
+      igrow = igrowgas(ienconc(ig))
+      if (igrow == 0) cycle
+      if (count(carma%f_stofact(ig, :) /= 0) < 2) cycle
+      ikey_cur    = ikey(iz,ig)
+      supply_cur  = supply(ig, ikey_cur, gc_eval)
+      ikey_best   = ikey_cur
+      supply_best = supply_cur
+
       do jg = 1, NGAS
-        if (carma%f_dgas_dcond(ig, jg) == 0._f) cycle
-        if ((jg /= ifit) .and. (xref(ig, jg) <= 0._f)) cycle
-        sj = supply(ig, jg, gk)
-        if (sj < sbest) then
-          ibest = jg
-          sbest = sj
+        if (carma%f_stofact(ig, jg) == 0) cycle
+        supply_j = supply(ig, jg, gc_eval)
+
+        if (supply_j < supply_best) then
+          ikey_best   = jg
+          supply_best = supply_j
         end if
       end do
-      if ((ibest /= icur) .and. (sbest < (1._f - KEY_HYST) * scur)) then
-        if (do_printdiag) write(lundiag,'(a,4i4)') 'K', iz, ig, icur, ibest
-        ikey(iz,ig) = ibest
+
+      if ((ikey_best /= ikey_cur) .and. (supply_best < (1._f - KEY_HYST) * supply_cur)) then
+        if (do_printdiag) write(lundiag,'(a,4i4)') 'K', iz, ig, ikey_cur, ikey_best
+        ikey(iz,ig) = ikey_best
         changed = .true.
       end if
     end do
   end subroutine select_keys
 
   !! Impingement supply of reactant jg per formula unit of condensate ig.
-  real(kind=f) function supply(ig, jg, gk)
+  real(kind=f) function supply(ig, jg, gc_eval)
     integer, intent(in)      :: ig, jg
-    real(kind=f), intent(in) :: gk(NGAS)
-    supply = max(gk(jg), 0._f) / (gwtmol_dif(jg) * sqrt(gwtmol_dif(jg))) &
-             / real(carma%f_nu_dep(ig, jg), f)
+    real(kind=f), intent(in) :: gc_eval(NGAS)
+
+    supply = max(gc_eval(jg), 0._f) / (gwtmol_dif(jg) * sqrt(gwtmol_dif(jg))) &
+             / real(carma%f_stofact(ig, jg), f)
   end function supply
 
   !! Restore the start-of-substep state of the layer.
@@ -534,40 +604,45 @@ contains
     partheat(iz)    = partheat0
   end subroutine restore
 
-  !! Residual (g_new - g*) / gc0 of a pass whose rates see the trial gas exp(yt).
-  subroutine residual(yt, fout, rcp)
-    real(kind=f), intent(in)  :: yt(NGAS)
-    real(kind=f), intent(out) :: fout(NGAS)
-    integer, intent(out)      :: rcp
-    integer                   :: ii
-    real(kind=f)              :: dts
+  !! Residual (g_new - g*) / gc0 of a pass whose rates see the trial gas exp(log_gas_in).
+  subroutine residual(log_gas_in, res_out, rc_out)
+    real(kind=f), intent(in)  :: log_gas_in(NGAS)
+    real(kind=f), intent(out) :: res_out(NGAS)
+    integer, intent(out)      :: rc_out
+    integer                   :: k
+    real(kind=f)              :: dt_unused
 
     call restore()
-    do ii = 1, nact
-      gc(iz,iact(ii)) = exp(yt(ii))
+
+    do k = 1, nactive
+      gc(iz,iactive(k)) = exp(log_gas_in(k))
     end do
-    rcp = RC_OK
-    dts = huge(1._f)
-    call microfast(carma, cstate, iz, rcp, maxrate, dtime_in, nretries_in, dts, gc0, 0)
+
+    rc_out    = RC_OK
+    dt_unused = huge(1._f)
+    call microfast(carma, cstate, iz, rc_out, maxrate, dtime_in, nretries_in, dt_unused, gc0, I_GASCHECK_NONE)
     npass = npass + 1
-    if (rcp >= RC_OK) rcp = RC_OK
-    do ii = 1, nact
-      fout(ii) = (gc(iz,iact(ii)) - exp(yt(ii))) / gc0(iact(ii))
+    if (rc_out >= RC_OK) rc_out = RC_OK
+
+    do k = 1, nactive
+      res_out(k) = (gc(iz,iactive(k)) - exp(log_gas_in(k))) / gc0(iactive(k))
     end do
   end subroutine residual
 
   !! The trial gas reproduces itself to within implicit_rtol (relative) or
   !! ATOL_FRAC of the starting gas (absolute) for every solved gas.
-  logical function is_converged(yt, gn)
-    real(kind=f), intent(in) :: yt(NGAS)
-    real(kind=f), intent(in) :: gn(NGAS)
-    integer                  :: ii
-    real(kind=f)             :: gs
+  logical function is_converged(log_gas_in, gc_out_in)
+    real(kind=f), intent(in) :: log_gas_in(NGAS)
+    real(kind=f), intent(in) :: gc_out_in(NGAS)
+    integer                  :: k
+    real(kind=f)             :: gc_trial
 
     is_converged = .true.
-    do ii = 1, nact
-      gs = exp(yt(ii))
-      if (abs(gn(iact(ii)) - gs) > implicit_rtol * gs + ATOL_FRAC * gc0(iact(ii))) then
+
+    do k = 1, nactive
+      gc_trial = exp(log_gas_in(k))
+
+      if (abs(gc_out_in(iactive(k)) - gc_trial) > implicit_rtol * gc_trial + ATOL_FRAC * gc0(iactive(k))) then
         is_converged = .false.
         return
       end if

@@ -168,8 +168,6 @@
 #define implicit_maxit     carma%f_implicit_maxit
 #define xref               carma%f_xref
 #define ikey               cstate%f_ikey
-#define grok               cstate%f_grok
-#define gro1k              cstate%f_gro1k
 #define ifall         carma%f_ifall
 #define icoagop       carma%f_icoagop
 #define icollec       carma%f_icollec

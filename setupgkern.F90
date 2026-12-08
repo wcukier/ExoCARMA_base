@@ -7,8 +7,9 @@
 !! This routine defines radius-dependent but time-independent parameters
 !! used to calculate condensational growth of particles.  Growth rates
 !! are calculated at bin boundaries: the parameters calculated here 
-!! ( <gro>, <gro1>, <gro2>, and <akelvin> ) 
-!! are defined at lower bin boundaries through the growth rate expression
+!! ( <gro>, <gro1>, <gro2>, and <akelvin> )
+!! are defined at lower bin boundaries, with the kernels stored for each gas
+!! that can be the group's key reactant, through the growth rate expression
 !! (for one particle) used in growevapl.f:
 !!>
 !!   dm = gro*pvap*( S + 1 - Ak*As - gro1*gro2*qrad )
@@ -52,6 +53,7 @@ subroutine setupgkern(carma, cstate, rc)
   
   ! Local declarations
   integer                        :: igas     !! gas index
+  integer                        :: jgas     !! gas index of a candidate key reactant
   integer                        :: ielem    !! element index
   integer                        :: inuc     ! nucleation index
   integer                        :: k        !! z index
@@ -94,14 +96,13 @@ subroutine setupgkern(carma, cstate, rc)
   ! These are local SAVE variables: persist across calls, single-threaded only.
   ! Cleared/reallocated automatically if dimensions change.
   logical, save :: cache_valid = .false.
-  real(kind=f), allocatable, save :: cache_gro(:,:,:), cache_gro1(:,:,:)
-  real(kind=f), allocatable, save :: cache_gro2(:,:)
+  real(kind=f), allocatable, save :: cache_gro(:,:,:,:), cache_gro1(:,:,:,:)
+  real(kind=f), allocatable, save :: cache_gro2(:,:,:)
   real(kind=f), allocatable, save :: cache_akelvin(:,:), cache_akelvini(:,:)
   real(kind=f), allocatable, save :: cache_surfacetens(:,:)
   real(kind=f), allocatable, save :: cache_surfctwa(:), cache_surfctiw(:), cache_surfctia(:)
   real(kind=f), allocatable, save :: cache_desorption(:)
-  real(kind=f), allocatable, save :: cache_ft(:,:,:), cache_thcondnc(:,:,:)
-  real(kind=f), allocatable, save :: cache_grok(:,:,:,:), cache_gro1k(:,:,:,:)
+  real(kind=f), allocatable, save :: cache_ft(:,:,:,:), cache_thcondnc(:,:,:,:)
 
   ! Fast path: if T,P don't evolve and we have a saved snapshot, restore and return.
   if (cache_valid .and. .not. carma%f_do_t_evolves) then
@@ -117,8 +118,6 @@ subroutine setupgkern(carma, cstate, rc)
     desorption   = cache_desorption
     ft           = cache_ft
     thcondnc     = cache_thcondnc
-    grok         = cache_grok
-    gro1k        = cache_gro1k
     return
   end if
 
@@ -190,16 +189,17 @@ subroutine setupgkern(carma, cstate, rc)
         akelvin(k, igroup) = 2._f * gwtmol(igroup) * surf_tens(k) / (t(k) * rho_cond * RGAS)
         surfacetens(k, igroup) = surf_tens(k)
 
-        if (carma%f_group(igroup)%f_desorption .gt. 0._f) then
-          desorption(igroup) = carma%f_group(igroup)%f_desorption
-        else
-          desorption(igroup) = 0.5_f * rlhe(k,igroup) * gwtmol_dif(igas) / AVG / EV2ERG
-        end if
-
         ! Not doing condensation on ice, so just set it to the value
         ! for vapor.
         akelvini(k, igroup) = akelvin(k, igroup)
       end do
+
+      if (carma%f_group(igroup)%f_desorption < 0._f) then
+        if (do_print) write(LUNOPRT,*) 'setupgkern::ERROR - no desorption energy for group ', igroup
+        rc = RC_ERROR
+        return
+      end if
+      desorption(igroup) = carma%f_group(igroup)%f_desorption
     end if
   end do
 
@@ -284,6 +284,9 @@ subroutine setupgkern(carma, cstate, rc)
               rlh = rlhe(k,jgroup)
             endif
 
+            ! Expressed per gram of gas <igas> rather than per mole of condensate.
+            rlh = rlh / (gwtmol_dif(igas) * carma%f_stofact(jgroup, igas))
+
             ! Radius-dependent parameters 
             do i = 1, NBIN
 
@@ -306,7 +309,7 @@ subroutine setupgkern(carma, cstate, rc)
               thcond1 = thcond(k)*cor / ( 1._f + rlamt*rknudnt*cor/phish )
 
               ! Save the modified thermal conductivity off so it can be used in pheat.
-              thcondnc(k,i,igroup) = thcond1
+              thcondnc(k,i,igroup,igas) = thcond1
           
               ! Reynolds' number based on particle shape <reyn_shape>
               if( (ishape(igroup) .eq. I_SPHERE) .or. (ishape(igroup) .eq. I_FRACTAL) )then
@@ -340,9 +343,9 @@ subroutine setupgkern(carma, cstate, rc)
                 endif
 
                 if( x2 .le. 1._f )then
-                  ft(k,i,igroup) = 1._f   + 0.14_f*x2**2
+                  ft(k,i,igroup,igas) = 1._f   + 0.14_f*x2**2
                 else
-                  ft(k,i,igroup) = 0.86_f + 0.28_f*x2
+                  ft(k,i,igroup,igas) = 0.86_f + 0.28_f*x2
                 endif
               else
           
@@ -354,27 +357,27 @@ subroutine setupgkern(carma, cstate, rc)
                 endif
 
                 if( x2 .le. 1.4_f )then
-                  ft(k,i,igroup) = 1._f   + 0.108_f*x2**2
+                  ft(k,i,igroup,igas) = 1._f   + 0.108_f*x2**2
                 else
-                  ft(k,i,igroup) = 0.78_f + 0.308_f*x2
+                  ft(k,i,igroup,igas) = 0.78_f + 0.308_f*x2
                 endif
               endif
 
               ! Growth kernel for particle without radiation or heat conduction at
               ! radius lower boundary [g cm^3 / erg / s]
-              gro(k,i,igroup) = 4._f*PI*br &
+              gro(k,i,igroup,igas) = 4._f*PI*br &
                             * diffus1*fv*gwtmol_dif(igas) &
                             / ( BK*t(k)*AVG )
       
               ! Coefficient for conduction term in growth kernel [s/g]
-              gro1(k,i,igroup) = gwtmol_dif(igas)*rlh**2 &
-                    / ( RGAS*t(k)**2*ft(k,i,igroup)*thcond1 ) &
+              gro1(k,i,igroup,igas) = gwtmol_dif(igas)*rlh**2 &
+                    / ( RGAS*t(k)**2*ft(k,i,igroup,igas)*thcond1 ) &
                     / ( 4._f*PI*br )
   
               ! Coefficient for radiation term in growth kernel [g/erg]
               ! (note: no radial dependence).
               if( i .eq. 1 )then
-                gro2(k,igroup) = 1._f / rlh
+                gro2(k,igroup,igas) = 1._f / rlh
               endif
  
             enddo   ! i=1,NBIN
@@ -382,127 +385,135 @@ subroutine setupgkern(carma, cstate, rc)
         endif     ! igas ne 0
       enddo
     else
-      ! Effective diffusivity for growth of this condensate: for a type III
-      ! (multi-educt) reaction the impingement flux of the key educt is
-      ! divided by its stoichiometric factor (Helling & Woitke 2006).
-      diffus_eff(:) = diffus(:,igas) / real(carma%f_group(igroup)%f_stofact, f)
+      ! Kernels with each gas the group grows by (stofact /= 0) as the active
+      ! key, stored at that gas's index. <rlhe> and <rlhm> are per mole of
+      ! condensate.
+      do jgas = 1, NGAS
+        if (carma%f_stofact(igroup, jgas) == 0) cycle
 
-      ! Molecular free path of condensing gas
-      freep(:)  = 3._f*diffus_eff(:) &
-               * sqrt( ( PI*gwtmol_dif(igas) ) / ( 8._f*RGAS*t(:) ) )
+        ! Effective diffusivity for growth of this condensate: for a type III
+        ! (multi-educt) reaction the impingement flux of the key educt is
+        ! divided by its stoichiometric factor (Helling & Woitke 2006).
+        diffus_eff(:) = diffus(:,jgas) / real(carma%f_stofact(igroup, jgas), f)
 
-      ! Thermal free path of condensing gas
-      freept(:) = freep(:)*thcond(:) / &
-                 ( diffus_eff(:) * rhoa_cgs(:, igas) &
-               * ( CP - RGAS/( 2._f*wtmol_air(:) ) ) )
+        ! Molecular free path of condensing gas
+        freep(:)  = 3._f*diffus_eff(:) &
+                 * sqrt( ( PI*gwtmol_dif(jgas) ) / ( 8._f*RGAS*t(:) ) )
 
-      do k = 1, NZ
+        ! Thermal free path of condensing gas
+        freept(:) = freep(:)*thcond(:) / &
+                   ( diffus_eff(:) * rhoa_cgs(:, jgas) &
+                 * ( CP - RGAS/( 2._f*wtmol_air(:) ) ) )
 
-        ! Latent heat of condensing gas 
-        if( is_grp_ice(igroup) )then
-          rlh = rlhe(k,igroup) + rlhm(k,igroup)
-        else
-          rlh = rlhe(k,igroup)
-        endif
+        do k = 1, NZ
 
-        ! Radius-dependent parameters 
-        do i = 1, NBIN
-
-          br = rlow_wet(k,i,igroup)     ! particle bin Boundary Radius
-
-          ! These are Knudsen numbers
-          rknudn  = freep(k) / br
-          rknudnt = freept(k) / br
-
-          ! These are "lambdas" used in correction for gas kinetic effects.
-          rlam  = ( 1.33_f*rknudn  + 0.71_f ) / ( rknudn  + 1._f ) &
-                + ( 4._f*( 1._f - gstick ) ) / ( 3._f*gstick )
-
-          rlamt = ( 1.33_f*rknudnt + 0.71_f ) / ( rknudnt + 1._f ) &
-                + ( 4._f*( 1._f - tstick ) ) / ( 3._f*tstick )
-
-          ! Diffusion coefficient and thermal conductivity modified for
-          ! free molecular limit and for particle shape.
-          diffus1 = diffus_eff(k)*cor / ( 1._f + rlam*rknudn*cor/phish )
-          thcond1 = thcond(k)*cor / ( 1._f + rlamt*rknudnt*cor/phish )
-
-          ! Save the modified thermal conductivity off so it can be used in pheat.
-          thcondnc(k,i,igroup) = thcond1
-          
-          ! Reynolds' number based on particle shape <reyn_shape>
-          if( (ishape(igroup) .eq. I_SPHERE) .or. (ishape(igroup) .eq. I_FRACTAL)  )then
-            reyn_shape = re(k,i,igroup)
-
-          else if( eshape(igroup) .lt. 1._f )then
-            reyn_shape = re(k,i,igroup) * ( 1._f + 2._f*eshape(igroup) )
-
-          else
-            reyn_shape = re(k,i,igroup) * PI*( 1._f+2._f*eshape(igroup) ) &
-                   / ( 2._f*( 1._f + eshape(igroup) ) )
-          endif
-
-          ! Particle Schmidt number
-          schn = rmu(k) / ( rhoa_cgs(k,igas) * diffus1 )
-
-          ! Prandtl number
-          prnum = rmu(k)*CP/thcond1
-
-          ! Ventilation factors <fv> and <ft> from Pruppacher and Klett
-          x1 = schn **(ONE/3._f) * sqrt( reyn_shape )
-          x2 = prnum**(ONE/3._f) * sqrt( reyn_shape )
-
+          ! Latent heat of condensing gas 
           if( is_grp_ice(igroup) )then
-
-            ! Ice crystals
-            if( x1 .le. 1._f )then
-              fv = 1._f   + 0.14_f*x1**2
-            else
-              fv = 0.86_f + 0.28_f*x1
-            endif
-
-            if( x2 .le. 1._f )then
-              ft(k,i,igroup) = 1._f   + 0.14_f*x2**2
-            else
-              ft(k,i,igroup) = 0.86_f + 0.28_f*x2
-            endif
+            rlh = rlhe(k,igroup) + rlhm(k,igroup)
           else
+            rlh = rlhe(k,igroup)
+          endif
+
+          ! Expressed per gram of gas <jgas> rather than per mole of condensate.
+          rlh = rlh / (gwtmol_dif(jgas) * carma%f_stofact(igroup, jgas))
+
+          ! Radius-dependent parameters 
+          do i = 1, NBIN
+
+            br = rlow_wet(k,i,igroup)     ! particle bin Boundary Radius
+
+            ! These are Knudsen numbers
+            rknudn  = freep(k) / br
+            rknudnt = freept(k) / br
+
+            ! These are "lambdas" used in correction for gas kinetic effects.
+            rlam  = ( 1.33_f*rknudn  + 0.71_f ) / ( rknudn  + 1._f ) &
+                  + ( 4._f*( 1._f - gstick ) ) / ( 3._f*gstick )
+
+            rlamt = ( 1.33_f*rknudnt + 0.71_f ) / ( rknudnt + 1._f ) &
+                  + ( 4._f*( 1._f - tstick ) ) / ( 3._f*tstick )
+
+            ! Diffusion coefficient and thermal conductivity modified for
+            ! free molecular limit and for particle shape.
+            diffus1 = diffus_eff(k)*cor / ( 1._f + rlam*rknudn*cor/phish )
+            thcond1 = thcond(k)*cor / ( 1._f + rlamt*rknudnt*cor/phish )
+
+            ! Save the modified thermal conductivity off so it can be used in pheat.
+            thcondnc(k,i,igroup,jgas) = thcond1
           
-            ! Liquid water drops
-            if( x1 .le. 1.4_f  )then
-              fv = 1._f   + 0.108_f*x1**2
+            ! Reynolds' number based on particle shape <reyn_shape>
+            if( (ishape(igroup) .eq. I_SPHERE) .or. (ishape(igroup) .eq. I_FRACTAL)  )then
+              reyn_shape = re(k,i,igroup)
+
+            else if( eshape(igroup) .lt. 1._f )then
+              reyn_shape = re(k,i,igroup) * ( 1._f + 2._f*eshape(igroup) )
+
             else
-              fv = 0.78_f + 0.308_f*x1
+              reyn_shape = re(k,i,igroup) * PI*( 1._f+2._f*eshape(igroup) ) &
+                     / ( 2._f*( 1._f + eshape(igroup) ) )
             endif
 
-            if( x2 .le. 1.4_f )then
-              ft(k,i,igroup) = 1._f   + 0.108_f*x2**2
-            else
-              ft(k,i,igroup) = 0.78_f + 0.308_f*x2
-            endif
-          endif
-		!write(*,*) 'IZ', k, i, igroup, igas, ft(k,i,igroup)
+            ! Particle Schmidt number
+            schn = rmu(k) / ( rhoa_cgs(k,jgas) * diffus1 )
 
-              ! Growth kernel for particle without radiation or heat conduction at
-              ! radius lower boundary [g cm^3 / erg / s]
-          gro(k,i,igroup) = 4._f*PI*br &
-                        * diffus1*fv*gwtmol_dif(igas) &
-                        / ( BK*t(k)*AVG )
+            ! Prandtl number
+            prnum = rmu(k)*CP/thcond1
+
+            ! Ventilation factors <fv> and <ft> from Pruppacher and Klett
+            x1 = schn **(ONE/3._f) * sqrt( reyn_shape )
+            x2 = prnum**(ONE/3._f) * sqrt( reyn_shape )
+
+            if( is_grp_ice(igroup) )then
+
+              ! Ice crystals
+              if( x1 .le. 1._f )then
+                fv = 1._f   + 0.14_f*x1**2
+              else
+                fv = 0.86_f + 0.28_f*x1
+              endif
+
+              if( x2 .le. 1._f )then
+                ft(k,i,igroup,jgas) = 1._f   + 0.14_f*x2**2
+              else
+                ft(k,i,igroup,jgas) = 0.86_f + 0.28_f*x2
+              endif
+            else
+          
+              ! Liquid water drops
+              if( x1 .le. 1.4_f  )then
+                fv = 1._f   + 0.108_f*x1**2
+              else
+                fv = 0.78_f + 0.308_f*x1
+              endif
+
+              if( x2 .le. 1.4_f )then
+                ft(k,i,igroup,jgas) = 1._f   + 0.108_f*x2**2
+              else
+                ft(k,i,igroup,jgas) = 0.78_f + 0.308_f*x2
+              endif
+            endif
+		!write(*,*) 'IZ', k, i, igroup, jgas, ft(k,i,igroup,jgas)
+
+                ! Growth kernel for particle without radiation or heat conduction at
+                ! radius lower boundary [g cm^3 / erg / s]
+            gro(k,i,igroup,jgas) = 4._f*PI*br &
+                          * diffus1*fv*gwtmol_dif(jgas) &
+                          / ( BK*t(k)*AVG )
       
-          ! Coefficient for conduction term in growth kernel [s/g]
-          gro1(k,i,igroup) = gwtmol_dif(igas)*rlh**2 &
-                / ( RGAS*t(k)**2*ft(k,i,igroup)*thcond1 ) &
-                / ( 4._f*PI*br )
+            ! Coefficient for conduction term in growth kernel [s/g]
+            gro1(k,i,igroup,jgas) = gwtmol_dif(jgas)*rlh**2 &
+                  / ( RGAS*t(k)**2*ft(k,i,igroup,jgas)*thcond1 ) &
+                  / ( 4._f*PI*br )
   
-          ! Coefficient for radiation term in growth kernel [g/erg]
-          ! (note: no radial dependence).
-          if( i .eq. 1 )then
-            gro2(k,igroup) = 1._f / rlh
-          endif
+            ! Coefficient for radiation term in growth kernel [g/erg]
+            ! (note: no radial dependence).
+            if( i .eq. 1 )then
+              gro2(k,igroup,jgas) = 1._f / rlh
+            endif
  
-        enddo   ! i=1,NBIN
-      enddo    ! k=1,NZ
-
-      call candidate_kernels()
+          enddo   ! i=1,NBIN
+        enddo    ! k=1,NZ
+      enddo    ! jgas=1,NGAS
     endif
   enddo       ! igroup=1,NGROUP
 
@@ -523,8 +534,6 @@ subroutine setupgkern(carma, cstate, rc)
     allocate(cache_desorption,  mold=desorption)
     allocate(cache_ft,          mold=ft)
     allocate(cache_thcondnc,    mold=thcondnc)
-    allocate(cache_grok,        mold=grok)
-    allocate(cache_gro1k,       mold=gro1k)
     cache_gro          = gro
     cache_gro1         = gro1
     cache_gro2         = gro2
@@ -537,94 +546,10 @@ subroutine setupgkern(carma, cstate, rc)
     cache_desorption   = desorption
     cache_ft           = ft
     cache_thcondnc     = thcondnc
-    cache_grok         = grok
-    cache_gro1k        = gro1k
     cache_valid        = .true.
   end if
 
   ! Return to caller with time-independent particle growth
   ! parameters initialized.
   return
-
-contains
-
-  !! Growth kernels of the current group with each of its secondary reactants
-  !! as the key reactant: the expressions used above for the key gas, with the
-  !! reactant's diffusivity (divided by its stoichiometric coefficient),
-  !! molecular weight and air-density column, and the latent heat expressed
-  !! per gram of that reactant.
-  subroutine candidate_kernels()
-    integer      :: jgas, kk, ii
-    real(kind=f) :: dj(NZ), fpj(NZ), fptj(NZ)
-    real(kind=f) :: rlhj, brj, rkn, rknt, rl, rlt, d1, t1, rsh, sc, pr, y1, y2, fvj, ftj
-
-    do jgas = 1, NGAS
-      if (carma%f_dgas_dcond(igroup, jgas) == 0._f) cycle
-      if (jgas == igas) cycle
-
-      dj(:) = diffus(:,jgas) / real(carma%f_nu_dep(igroup, jgas), f)
-
-      fpj(:)  = 3._f*dj(:) * sqrt( ( PI*gwtmol_dif(jgas) ) / ( 8._f*RGAS*t(:) ) )
-      fptj(:) = fpj(:)*thcond(:) / ( dj(:) * rhoa_cgs(:, jgas) * ( CP - RGAS/( 2._f*wtmol_air(:) ) ) )
-
-      do kk = 1, NZ
-        if( is_grp_ice(igroup) )then
-          rlhj = rlhe(kk,igroup) + rlhm(kk,igroup)
-        else
-          rlhj = rlhe(kk,igroup)
-        endif
-        rlhj = rlhj * carma%f_dgas_dcond(igroup, igas) / carma%f_dgas_dcond(igroup, jgas)
-
-        do ii = 1, NBIN
-          brj  = rlow_wet(kk,ii,igroup)
-          rkn  = fpj(kk) / brj
-          rknt = fptj(kk) / brj
-          rl   = ( 1.33_f*rkn  + 0.71_f ) / ( rkn  + 1._f ) + ( 4._f*( 1._f - gstick ) ) / ( 3._f*gstick )
-          rlt  = ( 1.33_f*rknt + 0.71_f ) / ( rknt + 1._f ) + ( 4._f*( 1._f - tstick ) ) / ( 3._f*tstick )
-          d1   = dj(kk)*cor / ( 1._f + rl*rkn*cor/phish )
-          t1   = thcond(kk)*cor / ( 1._f + rlt*rknt*cor/phish )
-
-          if( (ishape(igroup) .eq. I_SPHERE) .or. (ishape(igroup) .eq. I_FRACTAL)  )then
-            rsh = re(kk,ii,igroup)
-          else if( eshape(igroup) .lt. 1._f )then
-            rsh = re(kk,ii,igroup) * ( 1._f + 2._f*eshape(igroup) )
-          else
-            rsh = re(kk,ii,igroup) * PI*( 1._f+2._f*eshape(igroup) ) / ( 2._f*( 1._f + eshape(igroup) ) )
-          endif
-
-          sc = rmu(kk) / ( rhoa_cgs(kk,jgas) * d1 )
-          pr = rmu(kk)*CP/t1
-          y1 = sc**(ONE/3._f) * sqrt( rsh )
-          y2 = pr**(ONE/3._f) * sqrt( rsh )
-
-          if( is_grp_ice(igroup) )then
-            if( y1 .le. 1._f )then
-              fvj = 1._f   + 0.14_f*y1**2
-            else
-              fvj = 0.86_f + 0.28_f*y1
-            endif
-            if( y2 .le. 1._f )then
-              ftj = 1._f   + 0.14_f*y2**2
-            else
-              ftj = 0.86_f + 0.28_f*y2
-            endif
-          else
-            if( y1 .le. 1.4_f  )then
-              fvj = 1._f   + 0.108_f*y1**2
-            else
-              fvj = 0.78_f + 0.308_f*y1
-            endif
-            if( y2 .le. 1.4_f )then
-              ftj = 1._f   + 0.108_f*y2**2
-            else
-              ftj = 0.78_f + 0.308_f*y2
-            endif
-          endif
-
-          grok(kk,ii,igroup,jgas)  = 4._f*PI*brj * d1*fvj*gwtmol_dif(jgas) / ( BK*t(kk)*AVG )
-          gro1k(kk,ii,igroup,jgas) = gwtmol_dif(jgas)*rlhj**2 / ( RGAS*t(kk)**2*ftj*t1 ) / ( 4._f*PI*brj )
-        enddo
-      enddo
-    enddo
-  end subroutine candidate_kernels
 end

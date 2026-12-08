@@ -61,24 +61,24 @@ subroutine supersat(carma, cstate, iz, igroup, rc)
 
   ! Add in reaction saturation ratio correction for type III reactions (Helling
   ! and Woitke 2006). The reaction supersaturation ratio is S_r = S**(1/nu_key)
-  ! (Eq. B.8), where nu_key = f_stofact is the stoichiometric factor of the key
-  ! educt. This routine returns S_r - 1; the below (else) branch returns S - 1.
+  ! (Eq. B.8), where nu_key = stofact(igroup, igas) is the stoichiometric
+  ! factor of the key educt. This routine returns S_r - 1; the below (else) branch returns S - 1.
   if ( carma%f_group(igroup)%f_is_type3 .eq. 1 ) then ! WC
-    if ( carma%f_group(igroup)%f_stofact .eq. 2 ) then
+    if ( carma%f_stofact(igroup, igas) .eq. 2 ) then
       ! nu_key = 2 (e.g. Mg2SiO4, Al2O3): S_r = sqrt(S) - kept as sqrt to avoid
       ! a libm pow() call in this growth-path kernel.
       supsatl(iz,igroup) = sqrt(gc_cgs * rvap * t(iz) / pvapl(iz,igroup)) - 1._f
       supsati(iz,igroup) = sqrt(gc_cgs * rvap * t(iz) / pvapi(iz,igroup)) - 1._f
-    else if ( carma%f_group(igroup)%f_stofact .eq. 1 ) then
+    else if ( carma%f_stofact(igroup, igas) .eq. 1 ) then
       ! nu_key = 1: S_r = S, identical to the type I form.
       supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapl(iz,igroup)) / pvapl(iz,igroup)
       supsati(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapi(iz,igroup)) / pvapi(iz,igroup)
     else
       ! General nu_key: S_r = S**(1/nu_key). Runtime exponent => libm pow().
       supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) / pvapl(iz,igroup)) &
-        ** (1._f / real(carma%f_group(igroup)%f_stofact, f)) - 1._f
+        ** (1._f / real(carma%f_stofact(igroup, igas), f)) - 1._f
       supsati(iz,igroup) = (gc_cgs * rvap * t(iz) / pvapi(iz,igroup)) &
-        ** (1._f / real(carma%f_group(igroup)%f_stofact, f)) - 1._f
+        ** (1._f / real(carma%f_stofact(igroup, igas), f)) - 1._f
     endif
   else
     supsatl(iz,igroup) = (gc_cgs * rvap * t(iz) - pvapl(iz,igroup)) / pvapl(iz,igroup)
@@ -90,11 +90,11 @@ subroutine supersat(carma, cstate, iz, igroup, rc)
   ! x_ref,j.
   act = 1._f
   do jgas = 1, NGAS
-    if (carma%f_dgas_dcond(igroup, jgas) == 0._f) cycle
+    if (carma%f_stofact(igroup, jgas) == 0) cycle
     if (jgas == igas) cycle
-    if (xref(igroup, jgas) <= 0._f) cycle
     x    = max(gc(iz,jgas), 0._f) / rhoa(iz) / xref(igroup, jgas)
-    expo = real(carma%f_nu_dep(igroup, jgas), f) / real(carma%f_group(igroup)%f_stofact, f)
+    expo = real(carma%f_stofact(igroup, jgas), f) / real(carma%f_stofact(igroup, igas), f)
+    
     if (expo == 1._f) then
       act = act * x
     else if (expo == 0.5_f) then

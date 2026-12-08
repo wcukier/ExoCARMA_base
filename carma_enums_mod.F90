@@ -140,6 +140,11 @@ module carma_enums_mod
   ! How is the CARMA group represented in the parent model
   integer, public, parameter :: I_CNSTTYPE_PROGNOSTIC   = 1   !! Prognostic, advected constituent for each bin
   integer, public, parameter :: I_CNSTTYPE_DIAGNOSTIC   = 2   !! Diagnostic, bins diagonosed from model state
+
+  ! Gas checks applied by gsolve after the gas update
+  integer, public, parameter :: I_GASCHECK_NONE         = 1   !! No positivity or threshold checks
+  integer, public, parameter :: I_GASCHECK_RETRY        = 2   !! Checks request a retry, never clamp
+  integer, public, parameter :: I_GASCHECK_CLAMP        = 3   !! Checks request a retry, and clamp at maxretries
   
   ! Return Codes
   !
