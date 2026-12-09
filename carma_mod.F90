@@ -358,7 +358,7 @@ contains
       do_vtran, do_drydep, vf_const, minsubsteps, maxsubsteps, maxretries, &
       maxntsubsteps_cap, conmax, &
       do_pheat, do_pheatatm, dt_threshold, cstick, gsticki, gstickl, tstick, itbnd_pc, &
-      ibbnd_pc, itbnd_gc, ibbnd_gc, do_t_evolves, do_cons_evap, &
+      ibbnd_pc, itbnd_gc, ibbnd_gc, do_t_evolves, &
       do_implicit_gas, implicit_trigger, implicit_rtol, implicit_maxit)
     type(carma_type), intent(inout)     :: carma         !! the carma object
     integer, intent(out)                :: rc            !! return code, negative indicates failure
@@ -393,7 +393,6 @@ contains
     integer, intent(in), optional       :: itbnd_gc      !! top boundary condition for gases
     integer, intent(in), optional       :: ibbnd_gc      !! bottom boundary condition for gases
     logical, intent(in), optional       :: do_t_evolves  !! .true. if T evolves between steps (disables setupgkern caching)
-    logical, intent(in), optional       :: do_cons_evap  !! .true. to bound explicit evaporation production by the donor bin's implicit loss
     logical, intent(in), optional       :: do_implicit_gas  !! .true. to solve gas depletion implicitly with the particles, default = .false.
     real(kind=f), intent(in), optional  :: implicit_trigger !! relative gas change in one substep that triggers the implicit solve, default = 0.1
     real(kind=f), intent(in), optional  :: implicit_rtol    !! relative tolerance on the implicit gas fixed point, default = 1e-6
@@ -415,7 +414,6 @@ contains
     carma%f_do_print_init = .FALSE.
     carma%f_do_substep    = .FALSE.
     carma%f_do_t_evolves  = .FALSE.
-    carma%f_do_cons_evap  = .FALSE.
     carma%f_do_thermo     = .FALSE.
     carma%f_do_vdiff      = .FALSE.
     carma%f_do_vtran      = .FALSE.
@@ -443,7 +441,6 @@ contains
     if (present(do_print_init)) carma%f_do_print_init = (do_print_init .and. carma%f_do_print)
     if (present(do_substep))    carma%f_do_substep    = do_substep
     if (present(do_t_evolves))  carma%f_do_t_evolves  = do_t_evolves
-    if (present(do_cons_evap))  carma%f_do_cons_evap  = do_cons_evap
     if (present(do_thermo))     carma%f_do_thermo     = do_thermo
     if (present(do_vdiff))      carma%f_do_vdiff      = do_vdiff
     if (present(do_vtran))      carma%f_do_vtran      = do_vtran 

@@ -854,6 +854,9 @@ contains
         cstate%f_gro(:,:,:,:)  = 0._f
         cstate%f_gro1(:,:,:,:) = 0._f
         cstate%f_gro2(:,:,:)   = 0._f
+
+        ! Set by setupnuc only for groups with a solute.
+        cstate%f_scrit(:,:,:) = 0._f
       end if
       
       if (cstate%f_carma%f_do_coag) then

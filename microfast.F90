@@ -199,7 +199,7 @@ subroutine microfast(carma, cstate, iz, rc, maxrate, dtime_in, nretries_in, dt_s
   if (do_grow) then
 
    ! write(*,*) "evapp, downgxfer, downevapply, gsolve"
-    call evapp(carma, cstate, iz, rc, dtime_in)
+    call evapp(carma, cstate, iz, rc)
     if (rc < RC_OK) return
 
     call downgxfer(carma, cstate, iz, rc)

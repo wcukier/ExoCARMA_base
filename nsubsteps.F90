@@ -46,6 +46,7 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
   real(kind=f)                   :: demand  ! gas consumption rate of a group [g/cm3/s]
   real(kind=f)                   :: ss
   real(kind=f)                   :: ssold
+  real(kind=f)                   :: sscrit  ! supersaturation at which nucleation starts
   real(kind=f)                   :: vf_max
 
 
@@ -84,18 +85,27 @@ subroutine nsubsteps(carma, cstate, iz, dtime_save, ntsubsteps, rc)
                 jg = igelem(ienucto)
                 ss = max( supsatl(iz,jg), supsatlold(iz,jg) )
 
+                ! Droplet activation starts at the source bin's critical
+                ! supersaturation; heterogeneous nucleation at any supersaturation.
                 do ibin = 1, NBIN
+                  if (inucproc(iepart,ienucto) .eq. I_DROPACT) then
+                    sscrit = scrit(iz,ibin,ig)
+                  else
+                    sscrit = 0._f
+                  end if
+
                   if( pc(iz,ibin,iepart) / xmet(iz) / ymet(iz) / zmet(iz) &
 		.gt. conmax * pconmax(iz,ig) .and. &
-                      ss .gt. scrit(iz,ibin,jg) )then
+                      ss .gt. sscrit )then
                     ntsubsteps = maxsubsteps
                   endif
                 enddo
               endif
             enddo
-  
-          elseif( itype(iepart) .eq. I_VOLATILE ) then
-          
+          endif
+
+          if( itype(iepart) .eq. I_VOLATILE ) then
+
             do ibin = NBIN-1, 1, -1
               if( pc(iz,ibin,iepart) / xmet(iz) / ymet(iz) / zmet(iz) &
 		.gt. conmax * pconmax(iz,ig) )then

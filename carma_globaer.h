@@ -146,7 +146,6 @@
 #define do_step       carma%f_do_step
 #define do_substep    carma%f_do_substep
 #define do_thermo     carma%f_do_thermo
-#define do_cons_evap  carma%f_do_cons_evap
 #define do_vdiff      carma%f_do_vdiff
 #define do_vtran      carma%f_do_vtran
 #define do_drydep     carma%f_do_drydep

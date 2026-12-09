@@ -384,7 +384,6 @@ module carma_types_mod
     !   do_print_init If .true. then do print initializtion info          {init}
     !   do_step     if .true. then varstepping succeeded                  {init}
     !   do_substep  if .true. then use substepping                        {init}
-    !   do_cons_evap If .true. then cap evaporation transfer at the donor bin's implicit loss {init}
     !   do_t_evolves If .true. then temperature evolves between steps (e.g. radiative
     !               coupling); if .false., setupgkern caches its outputs   {init}
     !   do_thermo   if .true. then do solve thermodynamic equation        {init}
@@ -449,7 +448,6 @@ module carma_types_mod
     logical                                       :: f_do_print_init
     logical                                       :: f_do_step
     logical                                       :: f_do_substep
-    logical                                       :: f_do_cons_evap
     logical                                       :: f_do_t_evolves
     logical                                       :: f_do_thermo
     logical                                       :: f_do_cnst_rlh
