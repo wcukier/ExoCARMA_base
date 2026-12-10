@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 !! Two-stream shortwave radiative transfer for the radiatively coupled version
 !! of CARMA.
 !!
@@ -29,6 +31,9 @@ module rad_swsolve
 
   !! Substituted for a coefficient that would otherwise be exactly zero and divide.
   real(kind=f), parameter :: TINY_SUB = 1.e-10_f
+
+  !! Closest approach to the particular-solution resonance lam * mu0 = 1.
+  real(kind=f), parameter :: RES_TOL = sqrt(epsilon(1._f))
 
 contains
 
@@ -76,7 +81,8 @@ contains
     real(kind=f) :: up_td(nlay+1), dn_td(nlay+1)
     real(kind=f) :: up_mid(nlay), dn_mid(nlay)
 
-    real(kind=f) :: g_sq, g1, g2, g3, g4, lam, denom, exptrm
+    real(kind=f) :: g_sq, g1, g2, g3, g4, lam, denom, exptrm, res
+    real(kind=f) :: Epm, Emm, Cmid
     real(kind=f) :: bsurf, dir_k, dir_kp1, dir_mid
     real(kind=f) :: sqrt3, sqrt3d2, btop
     logical :: all_zero_w, uniform_mu
@@ -182,14 +188,20 @@ contains
         g1 = sqrt3d2 * (2._f - w0(k) * (1._f + hg(k)))
         g2 = (sqrt3d2 * w0(k)) * (1._f - hg(k))
         if (g2 == 0._f) g2 = TINY_SUB
-        g3 = (1._f - sqrt3 * hg(k) * mu_zm(k)) / 2._f
-        g4 = 1._f - g3
 
         lam    = sqrt(g1 * g1 - g2 * g2)
         gam(k) = (g1 - lam) / g2
 
+        ! Keep mu0 off the resonance lam * mu0 = 1 (cf. TWOSTR, Kylling 1995).
+        res = lam * mu_zm(k) - 1._f
+        if (abs(res) < RES_TOL) then
+          mu_zm(k) = (1._f + merge(-RES_TOL, RES_TOL, res < 0._f)) / lam
+        end if
+
+        g3 = (1._f - sqrt3 * hg(k) * mu_zm(k)) / 2._f
+        g4 = 1._f - g3
+
         denom = (lam * lam) - 1._f / (mu_zm(k) * mu_zm(k))
-        if (denom == 0._f) denom = TINY_SUB
 
         Ap(k) = f0 * w0(k) * (g3 * (g1 - 1._f / mu_zm(k)) + g2 * g4) / denom
         Am(k) = f0 * w0(k) * (g4 * (g1 + 1._f / mu_zm(k)) + g2 * g3) / denom
@@ -271,22 +283,24 @@ contains
     end if
 
     ! ---- layer midpoints ----------------------------------------------------
-    ! Diffuse streams take the upper level value (O(dtau)); the direct beam
-    ! takes its geometric mean across the layer, exact for an exponential.
+    ! Diffuse: layer solution at dtau/2. Beam: geometric mean of the levels.
     if (present(f_up_mid) .or. present(f_dn_mid)) then
       do k = 1, nlay
-        up_mid(k) = up_td(k)
-
         if (all_zero_w) then
-          dir_k   = dn_td(k)       ! with no scattering the flux *is* the beam
-          dir_kp1 = dn_td(k+1)
+          dir_k     = dn_td(k)
+          dir_kp1   = dn_td(k+1)
+          dir_mid   = sqrt(max(dir_k * dir_kp1, 0._f))
+          up_mid(k) = up_td(k)
+          dn_mid(k) = dn_td(k) - dir_k + dir_mid
         else
-          dir_k   = dir(k)
-          dir_kp1 = dir(k+1)
+          dir_mid   = sqrt(max(dir(k) * dir(k+1), 0._f))
+          Epm       = sqrt(Ep(k))
+          Emm       = 1._f / Epm
+          Cmid      = exp(-(tau(k) + 0.5_f * dtau(k)) / mu_zm(k))
+          up_mid(k) = xk1(k) * Epm + gam(k) * xk2(k) * Emm + Ap(k) * Cmid
+          dn_mid(k) = gam(k) * xk1(k) * Epm + xk2(k) * Emm + Am(k) * Cmid &
+                      + dir_mid
         end if
-
-        dir_mid   = sqrt(max(dir_k * dir_kp1, 0._f))
-        dn_mid(k) = dn_td(k) - dir_k + dir_mid
       end do
     end if
 

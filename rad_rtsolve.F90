@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 !! Two-stream longwave radiative transfer for the radiatively coupled version
 !! of CARMA.
 !!
@@ -13,6 +15,7 @@
 module rad_rtsolve
 
   use carma_precision_mod
+  use, intrinsic :: iso_c_binding, only : c_double
 
   implicit none
 
@@ -25,8 +28,8 @@ module rad_rtsolve
   real(kind=f), parameter :: TWOPI = 2._f * PI_F
   real(kind=f), parameter :: UBARI = 0.5_f
 
-  !! Cap on the exponent argument, so optically thick layers do not overflow exp().
-  real(kind=f), parameter :: EXPMAX = 35._f
+  !! At or below this single-scattering albedo a layer is purely absorbing.
+  real(kind=f), parameter :: WABS = 1.e-4_f
 
   integer, parameter :: NMU = 5
 
@@ -38,7 +41,56 @@ module rad_rtsolve
       (/ 0.0157479145_f, 0.0739088701_f, 0.1463869871_f, &
          0.1671746381_f, 0.0967815902_f /)
 
+  interface
+    pure function c_expm1(x) bind(C, name="expm1")
+      import :: c_double
+      real(c_double), value :: x
+      real(c_double)        :: c_expm1
+    end function c_expm1
+  end interface
+
 contains
+
+  !! (e^x - 1) / x, with its limit 1 at x = 0.
+  pure function exprel(x)
+
+    implicit none
+
+    real(kind=f), intent(in) :: x
+    real(kind=f)             :: exprel
+
+    if (x == 0._f) then
+      exprel = 1._f
+    else
+      exprel = real(c_expm1(real(x, c_double)), kind=f) / x
+    end if
+
+    return
+  end function exprel
+
+
+  !! (e^-a - e^-(1+delta)a) / delta, finite at delta = 0 (lam mu = 1).
+  pure function resonant_ratio(delta, a, exp_neg_a)
+
+    implicit none
+
+    real(kind=f), intent(in) :: delta, a, exp_neg_a
+    real(kind=f)             :: resonant_ratio
+
+    real(kind=f) :: b, m
+
+    b = (1._f + delta) * a
+    m = min(a, b)
+
+    if (m == a) then
+      resonant_ratio = a * exp_neg_a * exprel(-abs(delta * a))
+    else
+      resonant_ratio = a * exp(-m) * exprel(-abs(delta * a))
+    end if
+
+    return
+  end function resonant_ratio
+
 
   !! Thomas algorithm for a tridiagonal system. ``c`` and ``d`` are overwritten.
   pure subroutine dtridgl(n, a, b, c, d, x)
@@ -87,7 +139,7 @@ contains
   subroutine toon_lw_column(nlay, dtau_in, w0_in, g_in, be_in, a_surf, &
                             top_emission_flag, btop_factor, hard_surface, &
                             delta_eddington_lw, f_up, f_dn, &
-                            f_up_mid, f_dn_mid, be_corr_in)
+                            f_up_mid, f_dn_mid, be_corr_in, bsurf_in)
 
     implicit none
 
@@ -112,19 +164,24 @@ contains
     !! oscillation is invisible to the level-based source and grows.
     real(kind=f), intent(in), optional :: be_corr_in(nlay)
 
+    !! Surface Planck intensity [W/m^2/sr]; default the deepest level's.
+    real(kind=f), intent(in), optional :: bsurf_in
+
     integer :: nlev, l, k, n, m, i
 
     ! top-down working copies
     real(kind=f) :: dtau(nlay), w0(nlay), hg(nlay), be(nlay+1), be_c(nlay)
-    logical      :: have_corr
+    logical      :: have_corr, scattering, absorbing
     real(kind=f) :: alp(nlay), lam(nlay), gam(nlay), term(nlay)
     real(kind=f) :: B0(nlay), B1(nlay)
     real(kind=f) :: Cpm1(nlay), Cmm1(nlay), Cp(nlay), Cm(nlay)
-    real(kind=f) :: Ep(nlay), Em(nlay), E1(nlay), E2(nlay), E3(nlay), E4(nlay)
-    real(kind=f) :: Ep_mid(nlay), em1_mid(nlay)
 
-    !! exp(-dtau/u) and exp(-dtau/2u) at the current quadrature angle.
-    real(kind=f) :: em2_m(nlay), em2m_m(nlay)
+    !! e^-(lam dtau) and e^-(lam dtau / 2).
+    real(kind=f) :: Em(nlay), em1_mid(nlay)
+
+    !! e^-(dtau/mu) and growing-mode ratios per angle, reused by the upward sweep.
+    real(kind=f) :: att(NMU, nlay), ratio(NMU, nlay)
+    real(kind=f) :: att_mid(NMU, nlay), ratio_mid(NMU, nlay)
 
     real(kind=f) :: Af(2*nlay), Bf(2*nlay), Cf(2*nlay), Df(2*nlay), xkk(2*nlay)
     real(kind=f) :: Cwrk(2*nlay), Dwrk(2*nlay)
@@ -133,12 +190,14 @@ contains
     real(kind=f) :: g(nlay), h(nlay), xj(nlay), xk(nlay)
     real(kind=f) :: alpha1(nlay), alpha2(nlay), sigma1(nlay), sigma2(nlay)
 
-    real(kind=f) :: up_g(nlay+1), dn_g(nlay+1)
     real(kind=f) :: up_lev(nlay+1), dn_lev(nlay+1)
     real(kind=f) :: up_mid(nlay), dn_mid(nlay)
+    real(kind=f) :: surf_dn(NMU)
 
-    real(kind=f) :: g_sq, exptrm, Btop, Btop_g, Bsurf, bsurf_flux
-    real(kind=f) :: u, em2, em2_mid, em3
+    real(kind=f) :: g_sq, Btop, Btop_g, Bsurf, bsurf_flux, a_row
+    real(kind=f) :: P1, P2, P3, P4, Q1, Q2, Q3, Q4, r1, r2
+    real(kind=f) :: u, a, em2, em2_mid, em3, rat, rat_mid
+    real(kind=f) :: lw, lw_next, lw_up_lambert, fdn_surf, wsum
     real(kind=f) :: l_u_p1, l_u_m1, common_den, term_val, mid_val
 
     nlev = nlay + 1
@@ -173,6 +232,9 @@ contains
       end do
     end if
 
+    ! An all-absorbing column needs no tridiagonal solve.
+    scattering = any(w0(:) > WABS)
+
     ! ---- per-layer two-stream coefficients ----------------------------------
     do k = 1, nlay
       alp(k)  = sqrt((1._f - w0(k)) / (1._f - w0(k) * hg(k)))
@@ -195,17 +257,13 @@ contains
       Cp(k)   = B0(k) + B1(k) * dtau(k) + B1(k) * term(k)
       Cm(k)   = B0(k) + B1(k) * dtau(k) - B1(k) * term(k)
 
-      exptrm = min(lam(k) * dtau(k), EXPMAX)
-      Ep(k)  = exp(exptrm)
-      Em(k)  = 1._f / Ep(k)
-      E1(k)  = Ep(k) + gam(k) * Em(k)
-      E2(k)  = Ep(k) - gam(k) * Em(k)
-      E3(k)  = gam(k) * Ep(k) + Em(k)
-      E4(k)  = gam(k) * Ep(k) - Em(k)
-
-      ! Half-layer counterparts, for the midpoint fluxes.
-      Ep_mid(k)  = exp(min(0.5_f * lam(k) * dtau(k), EXPMAX))
-      em1_mid(k) = 1._f / Ep_mid(k)
+      if (scattering) then
+        Em(k)      = exp(-lam(k) * dtau(k))
+        em1_mid(k) = exp(-0.5_f * lam(k) * dtau(k))
+      else
+        Em(k)      = 0._f
+        em1_mid(k) = 0._f
+      end if
     end do
 
     ! ---- boundary conditions -------------------------------------------------
@@ -217,7 +275,11 @@ contains
       Btop = real(top_emission_flag, kind=f) * be(1)
     end if
 
-    Bsurf = be(nlev)
+    if (present(bsurf_in)) then
+      Bsurf = bsurf_in
+    else
+      Bsurf = be(nlev)
+    end if
 
     if (hard_surface) then
       ! Terrestrial: surface emits as a blackbody reduced by emissivity.
@@ -229,36 +291,66 @@ contains
     end if
 
     ! ---- tridiagonal system --------------------------------------------------
-    Af(1) = 0._f
-    Bf(1) = gam(1) + 1._f
-    Cf(1) = gam(1) - 1._f
-    Df(1) = Btop - Cmm1(1)
+    ! Growing mode referenced to the layer bottom, so only e^-(lam dtau) appears.
+    ! P and Q map (Y1, Y2) to the diffuse fluxes at the layer bottom and top.
+    xkk(:) = 0._f
 
-    do n = 1, nlay - 1
-      Af(2*n) = (E1(n) + E3(n)) * (gam(n+1) - 1._f)
-      Bf(2*n) = (E2(n) + E4(n)) * (gam(n+1) - 1._f)
-      Cf(2*n) = 2._f * (1._f - gam(n+1) * gam(n+1))
-      Df(2*n) = (gam(n+1) - 1._f) * (Cpm1(n+1) - Cp(n)) &
-              + (1._f - gam(n+1)) * (Cm(n) - Cmm1(n+1))
+    if (scattering) then
+      Af(1) = 0._f
+      Bf(1) = gam(1) * Em(1) + 1._f
+      Cf(1) = gam(1) * Em(1) - 1._f
+      Df(1) = Btop - Cmm1(1)
 
-      Af(2*n+1) = 2._f * (1._f - gam(n) * gam(n))
-      Bf(2*n+1) = (E1(n) - E3(n)) * (1._f + gam(n+1))
-      Cf(2*n+1) = (E1(n) + E3(n)) * (gam(n+1) - 1._f)
-      Df(2*n+1) = E3(n) * (Cpm1(n+1) - Cp(n)) &
-                + E1(n) * (Cm(n) - Cmm1(n+1))
-    end do
+      do n = 1, nlay - 1
+        P1 = 1._f + gam(n) * Em(n)
+        P2 = 1._f - gam(n) * Em(n)
+        P3 = gam(n) + Em(n)
+        P4 = gam(n) - Em(n)
+        Q1 = Em(n+1) + gam(n+1)
+        Q2 = Em(n+1) - gam(n+1)
+        Q3 = gam(n+1) * Em(n+1) + 1._f
+        Q4 = gam(n+1) * Em(n+1) - 1._f
+        r1 = Cpm1(n+1) - Cp(n)
+        r2 = Cmm1(n+1) - Cm(n)
 
-    Af(l) = E1(nlay) - a_surf * E3(nlay)
-    Bf(l) = E2(nlay) - a_surf * E4(nlay)
-    Cf(l) = 0._f
-    Df(l) = bsurf_flux - Cp(nlay) + a_surf * Cm(nlay)
+        ! Eliminating Y2 of layer n+1 ...
+        Af(2*n) = Q4 * P1 - Q2 * P3
+        Bf(2*n) = Q4 * P2 - Q2 * P4
+        Cf(2*n) = Q2 * Q3 - Q4 * Q1
+        Df(2*n) = Q4 * r1 - Q2 * r2
 
-    Cwrk(:) = Cf(:)
-    Dwrk(:) = Df(:)
+        ! ... and Y1 of layer n.
+        Af(2*n+1) = P3 * P2 - P1 * P4
+        Bf(2*n+1) = P1 * Q3 - P3 * Q1
+        Cf(2*n+1) = P1 * Q4 - P3 * Q2
+        Df(2*n+1) = P3 * r1 - P1 * r2
+      end do
 
-    call dtridgl(l, Af, Bf, Cwrk, Dwrk, xkk)
+      ! Only a hard surface reflects.
+      if (hard_surface) then
+        a_row = a_surf
+      else
+        a_row = 0._f
+      end if
+
+      P1 = 1._f + gam(nlay) * Em(nlay)
+      P2 = 1._f - gam(nlay) * Em(nlay)
+      P3 = gam(nlay) + Em(nlay)
+      P4 = gam(nlay) - Em(nlay)
+
+      Af(l) = P1 - a_row * P3
+      Bf(l) = P2 - a_row * P4
+      Cf(l) = 0._f
+      Df(l) = bsurf_flux - Cp(nlay) + a_row * Cm(nlay)
+
+      Cwrk(:) = Cf(:)
+      Dwrk(:) = Df(:)
+
+      call dtridgl(l, Af, Bf, Cwrk, Dwrk, xkk)
+    end if
 
     ! ---- source function terms ----------------------------------------------
+    ! xk1 (growing mode) is at the layer bottom, xk2 (decaying) at the top.
     do n = 1, nlay
       xk1(n) = xkk(2*n-1) + xkk(2*n)
       xk2(n) = xkk(2*n-1) - xkk(2*n)
@@ -266,7 +358,7 @@ contains
       ! Catastrophic cancellation guard.
       if (abs(xk2(n)) < 1.e-30_f * abs(xkk(2*n))) xk2(n) = 0._f
 
-      if (w0(n) <= 1.e-4_f) then
+      if (w0(n) <= WABS) then
         ! Effectively pure absorption: the scattering source vanishes.
         g(n)      = 0._f
         h(n)      = 0._f
@@ -291,85 +383,112 @@ contains
       end if
     end do
 
-    ! ---- angular quadrature --------------------------------------------------
+    ! ---- angular quadrature: downward sweep, TOA to bottom -------------------
     up_lev(:) = 0._f
     dn_lev(:) = 0._f
     up_mid(:) = 0._f
     dn_mid(:) = 0._f
+    wsum      = 0._f
 
     do m = 1, NMU
-      u = UARR(m)
+      u    = UARR(m)
+      wsum = wsum + WUARR(m)
 
-      do k = 1, nlay
-        em2_m(k)  = exp(-dtau(k) / u)
-        em2m_m(k) = exp(-0.5_f * dtau(k) / u)
-      end do
-
-      ! downward sweep, TOA to bottom
       if (top_emission_flag < 0) then
         Btop_g = (1._f - exp(-(dtau(1) * btop_factor) / u)) * be(1)
       else
         Btop_g = real(top_emission_flag, kind=f) * be(1)
       end if
 
-      dn_g(1) = TWOPI * Btop_g
+      lw = TWOPI * Btop_g
+      dn_lev(1) = dn_lev(1) + lw * WUARR(m)
 
       do k = 1, nlay
-        em2    = em2_m(k)
+        a      = dtau(k) / u
+        em2    = exp(-a)
+        em2_mid = exp(-0.5_f * dtau(k) / u)
         l_u_p1 = lam(k) * u + 1._f
         l_u_m1 = lam(k) * u - 1._f
 
-        dn_g(k+1) = dn_g(k) * em2 &
-                  + (xj(k) / l_u_p1) * (Ep(k) - em2) &
-                  + (xk(k) / l_u_m1) * (em2 - Em(k)) &
-                  + sigma1(k) * (1._f - em2) &
-                  + sigma2(k) * (u * em2 + dtau(k) - u)
+        absorbing = (w0(k) <= WABS)
+        if (absorbing) then
+          rat     = 0._f
+          rat_mid = 0._f
+        else
+          rat     = resonant_ratio(l_u_m1, a, em2)
+          rat_mid = resonant_ratio(l_u_m1, 0.5_f * dtau(k) / u, em2_mid)
+        end if
+
+        lw_next = lw * em2 &
+                + (xj(k) / l_u_p1) * (1._f - em2 * Em(k)) &
+                + xk(k) * rat &
+                + sigma1(k) * (1._f - em2) &
+                + sigma2(k) * (u * em2 + dtau(k) - u)
 
         ! Same integral to half the layer's optical depth.
-        em2_mid = em2m_m(k)
-
-        mid_val = dn_g(k) * em2_mid &
-                + (xj(k) / l_u_p1) * (Ep_mid(k) - em2_mid) &
-                + (xk(k) / l_u_m1) * (em2_mid - em1_mid(k)) &
+        mid_val = lw * em2_mid &
+                + (xj(k) / l_u_p1) * (em1_mid(k) - em2_mid * Em(k)) &
+                + xk(k) * rat_mid &
                 + sigma1(k) * (1._f - em2_mid) &
                 + sigma2(k) * (u * em2_mid + 0.5_f * dtau(k) - u)
 
         dn_mid(k) = dn_mid(k) + mid_val * WUARR(m)
+
+        att(m, k)       = em2
+        ratio(m, k)     = rat
+        att_mid(m, k)   = em2_mid
+        ratio_mid(m, k) = rat_mid
+
+        lw = lw_next
+        dn_lev(k+1) = dn_lev(k+1) + lw * WUARR(m)
       end do
 
-      ! upward sweep, bottom to TOA
+      surf_dn(m) = lw
+    end do
+
+    ! A hard surface reflects the downwelling flux isotropically (Lambertian).
+    fdn_surf = 0._f
+    do m = 1, NMU
+      fdn_surf = fdn_surf + surf_dn(m) * WUARR(m)
+    end do
+
+    lw_up_lambert = TWOPI * (1._f - a_surf) * Bsurf
+    if (wsum /= 0._f) lw_up_lambert = lw_up_lambert + a_surf * fdn_surf / wsum
+
+    ! ---- angular quadrature: upward sweep, bottom to TOA ---------------------
+    do m = 1, NMU
+      u = UARR(m)
+
       if (hard_surface) then
-        up_g(nlev) = TWOPI * (1._f - a_surf) * Bsurf
+        lw = lw_up_lambert
       else
-        up_g(nlev) = TWOPI * (Bsurf + B1(nlay) * u)
+        lw = TWOPI * (Bsurf + B1(nlay) * u)
       end if
 
-      do k = nlay, 1, -1
-        em2    = em2_m(k)
-        em3    = Em(k) * em2
-        l_u_m1 = lam(k) * u - 1._f
-        l_u_p1 = lam(k) * u + 1._f
+      up_lev(nlev) = up_lev(nlev) + lw * WUARR(m)
 
-        up_g(k) = up_g(k+1) * em2 &
-                + (g(k) / l_u_m1) * (Ep(k) * em2 - 1._f) &
+      do k = nlay, 1, -1
+        em2     = att(m, k)
+        em2_mid = att_mid(m, k)
+        em3     = Em(k) * em2
+        l_u_p1  = lam(k) * u + 1._f
+
+        lw_next = lw * em2 &
+                + g(k) * ratio(m, k) &
                 + (h(k) / l_u_p1) * (1._f - em3) &
                 + alpha1(k) * (1._f - em2) &
                 + alpha2(k) * (u - (dtau(k) + u) * em2)
 
-        em2_mid = em2m_m(k)
-
-        mid_val = up_g(k+1) * em2_mid &
-                + (g(k) / l_u_m1) * (Ep(k) * em2_mid - Ep_mid(k)) &
+        mid_val = lw * em2_mid &
+                + g(k) * ratio_mid(m, k) &
                 + (h(k) / l_u_p1) * (em1_mid(k) - Em(k) * em2_mid) &
                 + alpha1(k) * (1._f - em2_mid) &
                 + alpha2(k) * (u + 0.5_f * dtau(k) - (dtau(k) + u) * em2_mid)
 
         up_mid(k) = up_mid(k) + mid_val * WUARR(m)
-      end do
 
-      do k = 1, nlev
-        dn_lev(k) = dn_lev(k) + dn_g(k) * WUARR(m)
-        up_lev(k) = up_lev(k) + up_g(k) * WUARR(m)
+        lw = lw_next
+        up_lev(k) = up_lev(k) + lw * WUARR(m)
       end do
     end do
 
