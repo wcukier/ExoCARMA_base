@@ -12,7 +12,7 @@
 !!    than the table's last pressure are convective, so this is harmless.
 !!
 !! @author Wolf Cukier
-module carma_ckopacity
+module rad_ckopacity
 
   use carma_precision_mod
 
@@ -267,4 +267,4 @@ contains
     return
   end subroutine ck_kappa_column
 
-end module carma_ckopacity
+end module rad_ckopacity

@@ -22,18 +22,18 @@
 !!
 !! Level temperatures are reconstructed from the layer-centre ``t`` by linear
 !! interpolation in ``ln p``, extrapolated at the two ends.
-module carma_rce
+module rad_rce
 
   use carma_precision_mod
   use carma_enums_mod, only : I_CART
-  use carma_planck,    only : bbflux_wavenumber, bbflux_wavenumber_col
-  use carma_ckopacity, only : ck_table_type, ck_load, ck_destroy, ck_kappa_column, &
+  use rad_planck,    only : bbflux_wavenumber, bbflux_wavenumber_col
+  use rad_ckopacity, only : ck_table_type, ck_load, ck_destroy, ck_kappa_column, &
                               CK_AVOGADRO
-  use carma_cloudopt,  only : cloud_optics_column
-  use carma_rtsolve,   only : toon_lw_column
-  use carma_swsolve,   only : toon_sw_column
-  use carma_linalg,    only : lu_factor, lu_solve
-  use carma_rayleigh,  only : RAY_NSPEC, RAY_SOLAR_H2HE, ray_sigma_mix
+  use rad_cloudopt,  only : cloud_optics_column
+  use rad_rtsolve,   only : toon_lw_column
+  use rad_swsolve,   only : toon_sw_column
+  use rad_linalg,    only : lu_factor, lu_solve
+  use rad_rayleigh,  only : RAY_NSPEC, RAY_SOLAR_H2HE, ray_sigma_mix
 
   implicit none
 
@@ -1755,4 +1755,4 @@ contains
     return
   end subroutine rce_update
 
-end module carma_rce
+end module rad_rce

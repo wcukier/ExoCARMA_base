@@ -25,7 +25,7 @@
 !! ``alpha``.
 !!
 !! @author Wolf Cukier
-module carma_rayleigh
+module rad_rayleigh
 
   use carma_precision_mod
 
@@ -109,4 +109,4 @@ contains
     return
   end function ray_sigma_mix
 
-end module carma_rayleigh
+end module rad_rayleigh

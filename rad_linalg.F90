@@ -1,11 +1,11 @@
 !! Dense linear algebra for the radiatively coupled version of CARMA.
 !!
 !! LU factorisation with partial pivoting, and the corresponding triangular
-!! solve, for the dense heating-rate Jacobian in ``carma_rce``. Written out
+!! solve, for the dense heating-rate Jacobian in ``rad_rce``. Written out
 !! rather than linked from LAPACK so the executable has no external libraries.
 !!
 !! @author Wolf Cukier
-module carma_linalg
+module rad_linalg
 
   use carma_precision_mod
 
@@ -132,4 +132,4 @@ contains
     return
   end subroutine lu_solve
 
-end module carma_linalg
+end module rad_linalg

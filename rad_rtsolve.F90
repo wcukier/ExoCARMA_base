@@ -10,7 +10,7 @@
 !!  * Units are SI (W/m^2); the caller converts to cgs.
 !!
 !! @author Wolf Cukier
-module carma_rtsolve
+module rad_rtsolve
 
   use carma_precision_mod
 
@@ -18,7 +18,7 @@ module carma_rtsolve
 
   private
   public :: toon_lw_column
-  !! Also used by ``carma_swsolve``.
+  !! Also used by ``rad_swsolve``.
   public :: dtridgl
 
   real(kind=f), parameter :: PI_F  = 3.14159265358979323846_f
@@ -394,4 +394,4 @@ contains
     return
   end subroutine toon_lw_column
 
-end module carma_rtsolve
+end module rad_rtsolve

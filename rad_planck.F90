@@ -7,10 +7,10 @@
 !! whole band, and the Gauss weights (summing to one per band) average within it.
 !!
 !! Unlike ``planck.F90`` (monochromatic, cgs), this module works in SI
-!! (W/m^2/sr); ``carma_rtsolve`` converts to cgs.
+!! (W/m^2/sr); ``rad_rtsolve`` converts to cgs.
 !!
 !! @author Wolf Cukier
-module carma_planck
+module rad_planck
 
   use carma_precision_mod
 
@@ -131,4 +131,4 @@ contains
     return
   end subroutine bbflux_wavenumber_col
 
-end module carma_planck
+end module rad_planck

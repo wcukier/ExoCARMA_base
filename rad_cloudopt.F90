@@ -11,7 +11,7 @@
 !! refractive index regardless of the core/mantle mass ratio.
 !!
 !! @author Wolf Cukier
-module carma_cloudopt
+module rad_cloudopt
 
   use carma_precision_mod
 
@@ -102,4 +102,4 @@ contains
 
   end subroutine cloud_optics_column
 
-end module carma_cloudopt
+end module rad_cloudopt

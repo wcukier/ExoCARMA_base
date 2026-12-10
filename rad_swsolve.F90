@@ -4,17 +4,17 @@
 !! Toon, McKay & Ackerman (1989), following pyHARP's ``toon_mckay89_shortwave``
 !! (MIT licensed). The source is a collimated beam entering the top.
 !!
-!! Conventions are those of ``carma_rtsolve``: arrays bottom-to-top, SI units.
+!! Conventions are those of ``rad_rtsolve``: arrays bottom-to-top, SI units.
 !!
 !!  * Delta-Eddington scaling is always applied (forward-peaked cloud scattering).
 !!  * A column with no scattering and no surface reflection is pure
 !!    Beer-Lambert; the general coefficients are singular in that limit.
 !!
 !! @author Wolf Cukier
-module carma_swsolve
+module rad_swsolve
 
   use carma_precision_mod
-  use carma_rtsolve, only : dtridgl
+  use rad_rtsolve, only : dtridgl
 
   implicit none
 
@@ -311,4 +311,4 @@ contains
     return
   end subroutine toon_sw_column
 
-end module carma_swsolve
+end module rad_swsolve
