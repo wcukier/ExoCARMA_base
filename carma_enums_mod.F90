@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 !! This module is part of the CARMA module and contains enumerations that are part of
 !! the CARMA and CARMASTATE objects.
 !!
@@ -133,10 +135,16 @@ module carma_enums_mod
   integer, public, parameter :: I_GCOMP_TIO2            = 13 !! TiO2
   integer, public, parameter :: I_GCOMP_AL2O3           = 14 !! Al2O3
   integer, public, parameter :: I_GCOMP_CO              = 15 !! CO
+  integer, public, parameter :: I_GCOMP_SIO             = 16 !! SiO
   
   ! How is the CARMA group represented in the parent model
   integer, public, parameter :: I_CNSTTYPE_PROGNOSTIC   = 1   !! Prognostic, advected constituent for each bin
   integer, public, parameter :: I_CNSTTYPE_DIAGNOSTIC   = 2   !! Diagnostic, bins diagonosed from model state
+
+  ! Gas checks applied by gsolve after the gas update
+  integer, public, parameter :: I_GASCHECK_NONE         = 1   !! No positivity or threshold checks
+  integer, public, parameter :: I_GASCHECK_RETRY        = 2   !! Checks request a retry, never clamp
+  integer, public, parameter :: I_GASCHECK_CLAMP        = 3   !! Checks request a retry, and clamp at maxretries
   
   ! Return Codes
   !

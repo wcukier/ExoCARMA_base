@@ -96,4 +96,8 @@ module carma_constants_mod
 	
 	!! Incloud Cloud Fraction Threshold for statistics
 	real(kind=f), parameter :: CLDFRC_INCLOUD = 0.10_f
+	
+	!! Margin on rate-based estimates of the substep a process can tolerate
+	!! (retry suggestions and the initial substep count)
+	real(kind=f), parameter :: DT_SAFETY = 0.5_f
 end module 

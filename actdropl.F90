@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 ! Include shortname defintions, so that the F77 code does not have to be modified to
 ! reference the CARMA structure.
 #include "carma_globaer.h"
@@ -44,6 +46,7 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
   integer                              :: ignucto !! index of target nucleation group
   integer                              :: inucto  !! index of target nucleation bin
   integer                              :: ccn_gas  !! gas that makes up seed
+  integer                              :: jgas    !! candidate key reactant
   logical                              :: evapfrom_nucto !! .true. when target droplets are evaporating
   real(kind=f)      :: rho_cond   ! condensate mass density (g/cm3)
   real(kind=f)      :: molgerm      ! Zeldovich factor (for homogeneous nucleation) 
@@ -54,6 +57,10 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
   real(kind=f)      :: deltafg
   real(kind=f)      :: surfcond
   real(kind=f)      :: fluxmol
+  real(kind=f)      :: nukey
+  real(kind=f)      :: nuj        ! stoichiometric factor of <jgas>
+  real(kind=f)      :: zgeom      ! geometric factor of the heterogeneous Zeldovich factor
+  real(kind=f)      :: rate_j     ! nucleation rate with <jgas> as the key reactant
   real(kind=f)      :: curvfact
   real(kind=f)      :: zv
   real(kind=f)      :: radratio
@@ -125,7 +132,7 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
                     (pc(iz,ibin,iepart) .gt. SMALL_PC) )then
 
                   if( inucproc(iepart,ienucto) .eq. I_DROPACT ) then
-		                if (supsatl(iz,igas) .gt. scrit(iz,ibin,igroup,igas)) then
+		                if (supsatl(iz,ignucto) .gt. scrit(iz,ibin,igroup)) then
  		                  rnuclg(ibin,igroup,ignucto,iz) = 1.0e3_f
 		                endif
                   else  
@@ -134,16 +141,15 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
                     if (igas .eq. igash2so4) then
                       rho_cond = sulfate_density(carma, wtpct(iz), t(iz), rc)
                     else
-                      rho_cond = carma%f_gas(igas)%f_rho_cond !WC
+                      rho_cond = carma%f_group(ignucto)%f_rho_cond !WC
                     endif
 
 	  
-                    surftens = akelvin(iz,igas) * t(iz) * rho_cond * RGAS / (2._f * gwtmol(igas))
-	                  rvap = RGAS / gwtmol_dif(igas)
-                    gc_cgs = gc(iz,igas) / (zmet(iz)*xmet(iz)*ymet(iz))
+                    surftens = surfacetens(iz,ignucto)
 
-                    ! Gao 2017 eqn 4 
-	                  agnuc = max(0._f,akelvin(iz,igas)/log(supsatl(iz,igas) + 1._f))
+                    ! Gao 2017 eqn 4, per key molecule
+                    nukey = real(max(carma%f_stofact(ignucto, igas), 1), f)
+	                  agnuc = max(0._f,akelvin(iz,ignucto)/(nukey*log(supsatl(iz,ignucto) + 1._f)))
 	            
 	                  ccn_gas = igrowgas(iepart)
 
@@ -151,30 +157,15 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
                       rnuclg(ibin,igroup,ignucto,iz) = 0._f
                     else
 	                 
-	                    if (mucos(igas,igroup) .eq. 0._f) then
+	                    if (mucos(iepart,ienucto) .eq. 0._f) then
                         ! Set minimum contact angle to 0.1 degrees
-                        imucos = min(surfacetens(iz,igrowgas(iepart))/surftens,0.9999984769_f)
+                        imucos = min(surfacetens(iz,igroup)/surftens,0.9999984769_f)
                       else
-                        imucos = mucos(igas,igroup)
+                        imucos = mucos(iepart,ienucto)
                       endif
-
-                      ! ν - Gao 2018 Eqn 11
-                      osfreq = 1.6e11_f * sqrt(desorption(igas)*EV2ERG/BK/gwtmol_dif(igas)) 
 
                       ! F - Gao 2017 Eqn A.3
                       deltafg = 4._f / 3._f * PI * surftens * agnuc**2 		! For user's choice condensate only 
-
-                      ! Φ - Gao 2017 A.4
-	                    fluxmol = gc_cgs * rvap * t(iz) / sqrt(2._f * PI * &
-	                      (gwtmol_dif(igas) / AVG) * BK * t(iz))
-
-	                    ! c_surf - Gao 2017 A.11
-	                    surfcond = fluxmol / osfreq * exp(desorption(igas) * &
-	                      EV2ERG / (BK * t(iz)))
-
-                      ! g (number of molecules in a particle with radius a_c)
-	                    molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
-	                      / gwtmol(igas) * AVG
 
 	                    radratio = r(ibin,igroup)/agnuc
                       
@@ -191,18 +182,56 @@ subroutine actdropl(carma, cstate, iz, rc, maxrate)           !PETER
 		                    temp1 + 3._f * imucos * &
 	                      radratio**2 * (fo - 1._f))
 
-                      ! H. Vehkamaki, et al. 2007, Technical Note: The heterogeneous Zeldovich factor, Atmos. Chem. Phys., 7, 309-313, 2007
-                      zv = sqrt(deltafg &
-	  	                  / (3._f * PI * BK * t(iz) * molgerm**2)) * &
-	                      sqrt(4._f/(2._f + ((1._f - imucos*radratio) * &
+                      ! Geometric factor of the heterogeneous Zeldovich factor: H. Vehkamaki,
+                      ! et al. 2007, Technical Note: The heterogeneous Zeldovich factor,
+                      ! Atmos. Chem. Phys., 7, 309-313, 2007
+                      zgeom = sqrt(4._f/(2._f + ((1._f - imucos*radratio) * &
 	 	                    (2._f - 4._f*imucos*radratio - (imucos**2 - &
-		                    3._f)*radratio**2)) / phi**3)) 		    
-                      
+		                    3._f)*radratio**2)) / phi**3))
+
+                      ! LLM-GENERATED — UNVERIFIED (tier: physics)
+                      ! The barrier is the same for every key reactant; the kinetic
+                      ! prefactor is not.  The rate is that of the reactant giving the
+                      ! slowest nucleation, the rate-determining step (Gail & Sedlmayr
+                      ! 2014, Sect. 12.1).
+                      rnuclg(ibin,igroup,ignucto,iz) = -1._f
+
+                      do jgas = 1, NGAS
+                        if ((jgas /= igas) .and. (carma%f_stofact(ignucto, jgas) == 0)) cycle
+                        nuj    = real(max(carma%f_stofact(ignucto, jgas), 1), f)
+                        rvap   = RGAS / gwtmol_dif(jgas)
+                        gc_cgs = max(gc(iz,jgas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz))
+
+                        ! ν - Gao 2018 Eqn 11
+                        osfreq = 1.6e11_f * sqrt(desorption(ignucto,jgas)*EV2ERG/BK/gwtmol_dif(jgas))
+
+                        ! Φ - Gao 2017 A.4
+                        fluxmol = gc_cgs * rvap * t(iz) / sqrt(2._f * PI * &
+                          (gwtmol_dif(jgas) / AVG) * BK * t(iz))
+
+                        ! c_surf - Gao 2017 A.11
+                        surfcond = fluxmol / osfreq * exp(desorption(ignucto,jgas) * &
+                          EV2ERG / (BK * t(iz)))
+
+                        ! g (molecules of <jgas> in a particle with radius a_c)
+                        molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
+                          * nuj / gwtmol(ignucto) * AVG
+
+                        ! Zeldovich factor
+                        zv = sqrt(deltafg &
+                          / (3._f * PI * BK * t(iz) * molgerm**2)) * zgeom
+
                         ! Gao 2017 A.6
-                      rnuclg(ibin,igroup,ignucto,iz) = (4._f * PI**2 * r(ibin,igroup)**2 * &
-                        agnuc**2 * fluxmol * surfcond * &
-                        zv * exp( -1._f * deltafg * &
-                        curvfact / (BK * t(iz))))! * redugrow(igas)
+                        rate_j = (4._f * PI**2 * r(ibin,igroup)**2 * &
+                          agnuc**2 * fluxmol * surfcond * &
+                          zv * exp( -1._f * deltafg * &
+                          curvfact / (BK * t(iz))))
+
+                        if ((rnuclg(ibin,igroup,ignucto,iz) < 0._f) .or. &
+                            (rate_j < rnuclg(ibin,igroup,ignucto,iz))) then
+                          rnuclg(ibin,igroup,ignucto,iz) = rate_j
+                        end if
+                      end do
 
                       !DPOW Check --> change units of rnuclg to CARMA units if not in I_CART, possibly need to divide instead of multiply
 

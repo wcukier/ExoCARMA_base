@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 !! The CARMA module contains an interface to the Community Aerosol and Radiation
 !! Model for Atmospheres (CARMA) bin microphysical model [Turco et al. 1979; 
 !! Toon et al. 1988]. This implementation has been customized to work within
@@ -99,6 +101,7 @@ module carma_mod
   ! Declare the public methods.
   public CARMA_AddCoagulation
   public CARMA_AddGrowth
+  public CARMA_AddGasDepletion
   public CARMA_AddNucleation
   public CARMA_Create
   public CARMA_Destroy
@@ -153,6 +156,9 @@ contains
       carma%f_do_print = .TRUE.
     end if
 
+    ! Diagnostic output goes to lundiag only if one was provided.
+    carma%f_lundiag      = 0
+    carma%f_do_printdiag = .FALSE.
     if (present(lundiag)) then      ! PETER
       carma%f_lundiag = lundiag     ! PETER
       carma%f_do_printdiag = .TRUE.  ! PETER
@@ -295,7 +301,10 @@ contains
     if (NGAS > 0) then
       allocate( &
         carma%f_gas(NGAS), &
-        carma%f_mucos(NGAS,NGROUP), &
+        carma%f_mucos(NELEM,NELEM), &
+        carma%f_stofact(NGROUP,NGAS), &
+        carma%f_xref(NGROUP,NGAS), &
+        carma%f_desorption(NGROUP,NGAS), &
         stat=ier) 
       if(ier /= 0) then
         if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_Create: ERROR allocating gases, NGAS=", &
@@ -304,6 +313,9 @@ contains
         return
       endif
       carma%f_mucos(:,:) = 0._f
+      carma%f_stofact(:,:) = 0
+      carma%f_xref(:,:) = 0._f
+      carma%f_desorption(:,:) = -1._f
     end if
     
     ! Allocate tables for optical properties, if any are needed.
@@ -343,9 +355,11 @@ contains
   !!  @author  Chuck Bardeen 
   subroutine CARMA_Initialize(carma, rc, do_cnst_rlh, do_coag, do_detrain, do_fixedinit, &
       do_grow, do_incloud, do_explised, do_print_init, do_substep, do_thermo, do_vdiff, &
-      do_vtran, do_drydep, vf_const, minsubsteps, maxsubsteps, maxretries, conmax, &
+      do_vtran, do_drydep, vf_const, minsubsteps, maxsubsteps, maxretries, &
+      maxntsubsteps_cap, conmax, &
       do_pheat, do_pheatatm, dt_threshold, cstick, gsticki, gstickl, tstick, itbnd_pc, &
-      ibbnd_pc, itbnd_gc, ibbnd_gc, do_t_evolves)
+      ibbnd_pc, itbnd_gc, ibbnd_gc, do_t_evolves, &
+      do_implicit_gas, implicit_trigger, implicit_rtol, implicit_maxit)
     type(carma_type), intent(inout)     :: carma         !! the carma object
     integer, intent(out)                :: rc            !! return code, negative indicates failure
     logical, intent(in), optional       :: do_cnst_rlh   !! use constant values for latent heats (instead of varying with temperature)?
@@ -365,6 +379,7 @@ contains
     integer, intent(in), optional       :: minsubsteps   !! minimum number of substeps, default = 1
     integer, intent(in), optional       :: maxsubsteps   !! maximum number of substeps, default = 1
     integer, intent(in), optional       :: maxretries    !! maximum number of substep retries, default = 5
+    integer, intent(in), optional       :: maxntsubsteps_cap !! hard cap on the substep count a retry may request, default = 16384
     real(kind=f), intent(in), optional  :: conmax        !! minimum relative concentration to consider, default = 1e-1
     logical, intent(in), optional       :: do_pheat      !! do particle heating
     logical, intent(in), optional       :: do_pheatatm   !! do particle heating of atmosphere
@@ -378,6 +393,10 @@ contains
     integer, intent(in), optional       :: itbnd_gc      !! top boundary condition for gases
     integer, intent(in), optional       :: ibbnd_gc      !! bottom boundary condition for gases
     logical, intent(in), optional       :: do_t_evolves  !! .true. if T evolves between steps (disables setupgkern caching)
+    logical, intent(in), optional       :: do_implicit_gas  !! .true. to solve gas depletion implicitly with the particles, default = .false.
+    real(kind=f), intent(in), optional  :: implicit_trigger !! relative gas change in one substep that triggers the implicit solve, default = 0.1
+    real(kind=f), intent(in), optional  :: implicit_rtol    !! relative tolerance on the implicit gas fixed point, default = 1e-6
+    integer, intent(in), optional       :: implicit_maxit   !! Newton iteration cap for the implicit gas solve, default = 20
 
     ! Assume success.
     rc = RC_OK
@@ -441,11 +460,25 @@ contains
     carma%f_minsubsteps = 1         ! minimum number of substeps
     carma%f_maxsubsteps = 1         ! maximum number of substeps
     carma%f_maxretries  = 1         ! maximum number of retries
+    carma%f_maxntsubsteps_cap = 16384  ! hard cap on the substep count a retry may request
     carma%f_conmax      = 1.e-1_f
-    
+
     if (present(minsubsteps)) carma%f_minsubsteps = minsubsteps
     if (present(maxsubsteps)) carma%f_maxsubsteps = maxsubsteps
     if (present(maxretries))  carma%f_maxretries  = maxretries
+    if (present(maxntsubsteps_cap)) carma%f_maxntsubsteps_cap = maxntsubsteps_cap
+
+    ! Implicit gas depletion
+    carma%f_do_implicit_gas  = .FALSE.
+    carma%f_implicit_trigger = 0.1_f
+    carma%f_implicit_rtol    = 1.e-6_f
+    carma%f_implicit_maxit   = 20
+
+    if (present(do_implicit_gas))  carma%f_do_implicit_gas  = do_implicit_gas
+    if (present(implicit_trigger)) carma%f_implicit_trigger = implicit_trigger
+    if (present(implicit_rtol))    carma%f_implicit_rtol    = implicit_rtol
+    if (present(implicit_maxit))   carma%f_implicit_maxit   = implicit_maxit
+
     if (present(conmax))      carma%f_conmax      = conmax
 
     carma%f_do_step = .TRUE.
@@ -491,6 +524,7 @@ contains
     logical                            :: bad_grid
     integer                            :: igroup   ! group index
     integer                            :: igas     ! gas index
+    integer                            :: jgas     ! secondary reactant index
     integer                            :: isol     ! solute index
     integer                            :: ielem    ! element index
     integer                            :: ibin     ! bin index
@@ -917,6 +951,32 @@ contains
       return
     end if
 
+    ! stofact(igroup, igas) is the moles of gas igas consumed per mole of
+    ! condensate igroup, registered by CARMA_AddGasDepletion; the key gas
+    ! defaults to 1 if not registered. Every secondary reactant needs the
+    ! reference abundance xref its supersaturation scaling is relative to.
+    if (carma%f_NGAS > 0) then
+      do igroup = 1, carma%f_NGROUP
+        ielem = carma%f_group(igroup)%f_ienconc
+        if (ielem == 0) cycle
+        igas = carma%f_igrowgas(ielem)
+        if (igas == 0) cycle
+        if (carma%f_stofact(igroup, igas) == 0) carma%f_stofact(igroup, igas) = 1
+
+        do jgas = 1, carma%f_NGAS
+          if (jgas == igas) cycle
+          if (carma%f_stofact(igroup, jgas) == 0) cycle
+          if (carma%f_xref(igroup, jgas) <= 0._f) then
+            if (carma%f_do_print) write(carma%f_LUNOPRT,*) &
+              'CARMA_InitializeGrowth::ERROR - secondary reactant ', jgas, &
+              ' of group ', igroup, ' needs a positive xref.'
+            rc = RC_ERROR
+            return
+          end if
+        end do
+      end do
+    end if
+
     return
   end subroutine CARMA_InitializeGrowth         
 
@@ -1174,6 +1234,9 @@ contains
         deallocate( &
           carma%f_gas, &
           carma%f_mucos, &
+          carma%f_stofact, &
+          carma%f_xref, &
+          carma%f_desorption, &
           stat=ier) 
         if(ier /= 0) then
           if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_Destroy: ERROR deallocating gases, status=", ier
@@ -1322,6 +1385,72 @@ contains
     
     return
   end subroutine CARMA_AddGrowth
+
+
+  !! Register that condensation of group <i>igroup</i> also consumes gas
+  !! <i>igas</i> with stoichiometric coefficient <i>nu</i> (moles of gas per
+  !! mole of condensate), stored as stofact(igroup, igas).  Use this for the
+  !! key (kinetically limiting) gas, which defaults to 1 if not registered,
+  !! and for the secondary gases of a multi-educt reaction (e.g. Mg for
+  !! MgSiO3 when SiO is the key gas).
+  !!
+  !! <i>xref</i> is the mass mixing ratio of a secondary gas implicit in the
+  !! group's vapor-pressure fit.  The condensate's supersaturation scales with the
+  !! gas's activity relative to it.  It is required (positive) for secondary
+  !! gases, which CARMA_InitializeGrowth checks, and unused for the key gas.
+  !!
+  !!
+  !! @see CARMA_AddGrowth
+  subroutine CARMA_AddGasDepletion(carma, igroup, igas, nu, rc, xref, desorption)
+    type(carma_type), intent(inout)    :: carma    !! the carma object
+    integer, intent(in)                :: igroup   !! the group index
+    integer, intent(in)                :: igas     !! the gas index
+    integer, intent(in)                :: nu       !! stoichiometric coefficient of the gas
+    integer, intent(out)               :: rc       !! return code, negative indicates failure
+    real(kind=f), intent(in), optional :: xref     !! reference mass mixing ratio [g/g], default 0
+    real(kind=f), intent(in), optional :: desorption !! desorption energy [eV], default -1 (unset)
+
+    ! Assume success.
+    rc = RC_OK
+
+    if (igroup > carma%f_NGROUP) then
+      if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_AddGasDepletion:: ERROR - The specifed group (", &
+        igroup, ") is larger than the number of groups (", carma%f_NGROUP, ")."
+      rc = RC_ERROR
+      return
+    end if
+
+    if (igas > carma%f_NGAS) then
+      if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_AddGasDepletion:: ERROR - The specifed gas (", &
+        igas, ") is larger than the number of gases (", carma%f_NGAS, ")."
+      rc = RC_ERROR
+      return
+    end if
+
+    if (nu <= 0) then
+      if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_AddGasDepletion:: ERROR - The stoichiometric ", &
+        "coefficient (", nu, ") must be positive."
+      rc = RC_ERROR
+      return
+    end if
+
+    if (present(xref)) then
+      if (xref < 0._f) then
+        if (carma%f_do_print) write(carma%f_LUNOPRT, *) "CARMA_AddGasDepletion:: ERROR - The reference ", &
+          "abundance (", xref, ") must be non-negative."
+        rc = RC_ERROR
+        return
+      end if
+      carma%f_xref(igroup, igas) = xref
+    end if
+
+    if (present(desorption)) carma%f_desorption(igroup, igas) = desorption
+
+    carma%f_stofact(igroup, igas) = nu
+
+    return
+  end subroutine CARMA_AddGasDepletion
+
     
   !! Add a nucleation process that nucleates one element (<i>elemfrom</i>) to another element (<i>elemto</i>)
   !! using the specified gas (<i>igas</i>). The elements and gas should have already been defined
@@ -1438,12 +1567,8 @@ contains
     ! Set to zero if particles are not subject to nucleation.
     if (present(igas)) then
       carma%f_inucgas(ielemfrom,ielemto) = igas
-      call CARMAELEMENT_Get(carma, ielemfrom, rc, igroup=igroup)
-      if (rc >= RC_OK) then
-        !carma%f_inucgas(igroup) = igas
-        if (present(mucos)) carma%f_mucos(igas,igroup) = mucos
-	 ! write(*,*) igas,igroup,carma%f_mucos(igas,igroup), mucos
-      end if
+      ! Contact angle is keyed by (seed element, target element).
+      if (present(mucos)) carma%f_mucos(ielemfrom,ielemto) = mucos
     end if
 
 

@@ -1,3 +1,5 @@
+! LLM-GENERATED — UNVERIFIED (tier: physics)
+! Remove this banner only after completing the checks in Assistant/POLICY.md §2.
 ! Include shortname defintions, so that the F77 code does not have to be modified to
 ! reference the CARMA structure.
 #include "carma_globaer.h"
@@ -42,6 +44,10 @@ subroutine homnucgen(carma,cstate, iz, rc)
   real(kind=f)      :: agnuc
   real(kind=f)      :: deltafg
   real(kind=f)      :: fluxmol
+  real(kind=f)      :: nukey
+  integer           :: jgas       ! candidate key reactant
+  real(kind=f)      :: nuj        ! stoichiometric factor of <jgas>
+  real(kind=f)      :: rate_j     ! nucleation rate with <jgas> as the key reactant
  
   !write(*,*) igroup, ielem, igas, nucbin, nucrate, cmass, rho_cond, molgerm, gc_cgs, surftens, rvap, agnuc, deltafg, fluxmol    
 
@@ -56,17 +62,15 @@ subroutine homnucgen(carma,cstate, iz, rc)
       if (igas .eq. igash2so4) then
         rho_cond = sulfate_density(carma, wtpct(iz), t(iz), rc)
       else ! WC 
-        rho_cond = carma%f_gas(igas)%f_rho_cond
+        rho_cond = carma%f_group(igroup)%f_rho_cond
       endif
 
-      ! invert formula from setupgkern.f90
-      surftens = akelvin(iz,igas) * t(iz) * rho_cond * RGAS / (2._f * gwtmol(igas))
-      rvap = RGAS / gwtmol_dif(igas)
-      gc_cgs = gc(iz,igas) / (zmet(iz)*xmet(iz)*ymet(iz))
+      surftens = surfacetens(iz,igroup)
 
 
-      ! a_c (Gao 2017 Eqn A.2)
-      agnuc = max(0._f,akelvin(iz,igas)/log(supsatl(iz,igas) + 1._f))
+      ! a_c (Gao 2017 Eqn A.2, per key molecule)
+      nukey = real(max(carma%f_stofact(igroup, igas), 1), f)
+      agnuc = max(0._f,akelvin(iz,igroup)/(nukey*log(supsatl(iz,igroup) + 1._f)))
 
       if (agnuc .eq. 0._f) then
         nucbin  = 0
@@ -75,21 +79,36 @@ subroutine homnucgen(carma,cstate, iz, rc)
         ! F (Gao 2017 Eqn A.2)
         deltafg = 4._f / 3._f * PI * surftens * agnuc**2 		! For user's choice condensate only  
         
-        ! Gao 2017 Eqn A.4 (note typo in paper: p is *partial* pressure)
-        fluxmol = gc_cgs * rvap * t(iz) / sqrt(2._f * PI * &
-        (gwtmol_dif(igas) / AVG) * BK * t(iz))
-
-        ! g (number of molecules in a particle with radius a_c)
-        molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
-        / gwtmol(igas) * AVG
-        
         cmass = 4._f / 3._f * PI * agnuc**3 * rho_cond
 
-        ! Gao 2017 Eqn A.1
-        nucrate = 4._f * PI * agnuc**2 * fluxmol &
-	      * sqrt(deltafg / (3._f * PI * BK * t(iz) * molgerm**2)) & ! Z (Eqn A.5)
-         * (gc_cgs / gwtmol_dif(igas) * AVG) * & ! n
-  	    exp( -1._f * deltafg / (BK * t(iz)))
+        ! LLM-GENERATED — UNVERIFIED (tier: physics)
+        ! The barrier is the same for every key reactant; the kinetic prefactor
+        ! is not.  The rate is that of the reactant giving the slowest
+        ! nucleation, the rate-determining step (Gail & Sedlmayr 2014, Sect. 12.1).
+        nucrate = -1._f
+
+        do jgas = 1, NGAS
+          if ((jgas /= igas) .and. (carma%f_stofact(igroup, jgas) == 0)) cycle
+          nuj    = real(max(carma%f_stofact(igroup, jgas), 1), f)
+          rvap   = RGAS / gwtmol_dif(jgas)
+          gc_cgs = max(gc(iz,jgas), 0._f) / (zmet(iz)*xmet(iz)*ymet(iz))
+
+          ! Gao 2017 Eqn A.4 (note typo in paper: p is *partial* pressure)
+          fluxmol = gc_cgs * rvap * t(iz) / sqrt(2._f * PI * &
+          (gwtmol_dif(jgas) / AVG) * BK * t(iz))
+
+          ! g (molecules of <jgas> in a particle with radius a_c)
+          molgerm = 4._f / 3._f * PI * rho_cond * agnuc**3 &
+          * nuj / gwtmol(igroup) * AVG
+
+          ! Gao 2017 Eqn A.1
+          rate_j = 4._f * PI * agnuc**2 * fluxmol &
+            * sqrt(deltafg / (3._f * PI * BK * t(iz) * molgerm**2)) & ! Z (Eqn A.5)
+            * (gc_cgs / gwtmol_dif(jgas) * AVG) * & ! n, of the key reactant
+            exp( -1._f * deltafg / (BK * t(iz)))
+
+          if ((nucrate < 0._f) .or. (rate_j < nucrate)) nucrate = rate_j
+        end do
 
         !   Calc bin # of crit nucleus
         if (cmass .lt. rmassup(1,igroup)) then
